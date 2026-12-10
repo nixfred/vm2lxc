@@ -445,9 +445,10 @@ yn() { # <default>
 
 # --- R35: the engine must be able to catch Ctrl-C when started from the menu --------------------------------
 
-# A background job of a non-interactive shell inherits SIG_IGN for SIGINT, and bash cannot un-ignore it.
-# ui_spawn re-execs so the child starts with SIG_DFL and can arm a trap (R35).
-@test "ui_spawn (R35): a process started from a background job can trap SIGINT" {
+# A process that inherits SIG_IGN for SIGINT (from a non-interactive background job or a parent
+# that ignored SIGINT) cannot un-ignore it in bash (POSIX). ui_spawn re-execs through perl or
+# python3 so the child starts with SIG_DFL and can arm a trap (R35).
+@test "ui_spawn (R35): a child that inherits SIG_IGN for SIGINT can still trap SIGINT via ui_spawn" {
   command -v perl >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1 || skip "perl or python3 is needed"
   set +m
   local helper=$BATS_TEST_TMPDIR/sig.sh rc
@@ -461,14 +462,12 @@ EOF
   chmod +x "$helper"
 
   rc=0
-  "$helper" >"$BATS_TEST_TMPDIR/bare" 2>&1 &
-  wait $! || rc=$?
+  ( trap '' INT; "$helper" ) >"$BATS_TEST_TMPDIR/bare" 2>&1 || rc=$?
   [ "$rc" -eq 1 ] || { echo "bare exit $rc: $(cat "$BATS_TEST_TMPDIR/bare")"; return 1; }
   [ "$(cat "$BATS_TEST_TMPDIR/bare")" = ignored ]
 
   rc=0
-  ui_spawn "$helper" >"$BATS_TEST_TMPDIR/spawn" 2>&1 &
-  wait $! || rc=$?
+  ( trap '' INT; ui_spawn "$helper" ) >"$BATS_TEST_TMPDIR/spawn" 2>&1 || rc=$?
   [ "$rc" -eq 130 ] || { echo "spawn exit $rc: $(cat "$BATS_TEST_TMPDIR/spawn")"; return 1; }
   [ "$(cat "$BATS_TEST_TMPDIR/spawn")" = caught ]
 }

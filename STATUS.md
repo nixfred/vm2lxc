@@ -1,38 +1,35 @@
 # vm2lxc status
 
-Updated 2026-11-17 (Larry:Prime). Local repo `main`; remotes `forgejo` (private), `nas`, and `origin` = GitHub (**public** since 2026-11-17).
-Front page: `README.md`. Designs: `docs/snapshot-layer.html` (rails R1-R21) and `docs/convert.html` (rails R22-R29).
+Updated 2026-12-10 (Larry:Prime). Local repo `main`; remotes `forgejo` (private), `nas`, and `origin` = GitHub (**public** since 2026-11-17).
+Front page: `README.md`. Designs: `docs/snapshot-layer.html` (rails R1-R21, R40), `docs/convert.html` (rails R22-R29, R39, R41-R43), `docs/menu.html` (rails R30-R38).
 
 ## TL;DR
 
-- **Everything in the original scope now exists and works**: `preflight`, `scan`, `inspect`, `cleanup`, the 12 guest
-  checks, `convert` and `undo`. There are no stubs left.
-- **The D7 menu is built** (`vm2lxc`, or `vm2lxc menu`): whiptail with a plain-prompt fallback, a one-screen review hub,
-  a progress bar, and `--answers FILE` for unattended runs. It is tested against fakes and **not yet driven by a person
-  on a real host**. See "The menu" below.
-- **USB passthrough is mapped (R39)**: `convert` gives the container the raw USB node and any `ttyUSB`/`ttyACM` port of a
-  device it finds exactly once on the host; it maps nothing it is unsure of and says so three times. Fake host only.
-- **scan and preflight now look inside the disks by default (R40)**, Fred's "Always inspect": the 12 guest checks run from a
-  read-only snapshot through the same engine as `inspect --yes`; `--no-inspect`/`--dry-run` skip it. Fake host only so far.
-- **The menu ends every run on a result screen** (SUCCESS/FAILED/CANCELLED, what to do next, the log below).
-- **506 tests pass, 0 failed, 1 skipped on larry** (no `strace` here; 0 skipped where it is installed), shellcheck clean. Every safety rail has a test that goes red when the rail is
-  reverted (more than 80 reversals over the project).
-- **Run for real** on a Proxmox VE 9.2.28 host (LVM-thin) against the four disposable test VMs 600-603, each converted
-  into a container and undone again: Debian 12 cloud image, a two-disk Debian, Alpine, Ubuntu 24.04 with Tailscale.
-  After every run the host matched its baseline (no snapshot LV, loop device, mount, staging directory, open journal).
-- **ZFS has never run on real hardware** (the test host has no ZFS storage in use): fake only.
+- **Everything in the core and D7/D8/D10/D12 scope now exists and works**: `preflight`, `scan`, `inspect`, `cleanup`, the 12 guest checks, `convert`, `verify`, `status`, `undo`, `menu`, and `--json` output. There are no stubs left.
+- **2026-12-10 uplift pass (version `0.2.0-alpha`, commits `2020147`..`fee18ea`)**:
+  - Landed the R35 `ui_spawn` signal fix (resetting inherited `SIG_IGN` via `perl`/`python3` so Ctrl-C reaches menu-launched runs) and strengthened its test after mutation testing exposed that the original test passed vacuously.
+  - Fixed 8 audit bugs & security edges: rejected leading-zero VMIDs in `vmid_valid` (prevents `jq --argjson` crash); fixed double-counted pending findings (24 instead of 12) in `preflight` when no Linux root is found + post-lock revalidation in `inspect_overlay`; eliminated unquoted glob expansion on guest `/etc/fstab` and `/etc/modules-load.d`; added Arch Linux `pacman` DB, BSD/appliance RED in `/etc/os-release`, `/etc/exports.d/*.exports`, binary fallbacks (`containerd`, `rpc.nfsd`, `snapd`, `libvirtd`, `qemu-system-x86_64`); fixed single-quoted Ubuntu/Subiquity netplan fix-ups, skipped backing up untouched netplan files, masked `qemu-guest-agent.service`, added multi-interface ifupdown + NetworkManager + RHEL `ifcfg` NIC detection; aligned `host_cmd` outer timeout with `qm`/`pct shutdown --timeout N`; fixed literal `<vm id>` in undo result screen and RAM prompt label in `menu_convert_hub`.
+  - **Tailscale `/dev/net/tun` auto-passthrough (Rail R41, D3)**: automatically maps `--devN /dev/net/tun` when Tailscale is detected (sharing `devN` slots cleanly with USB devices), warns loudly if missing on host. Fake host only.
+  - **Staging free-space guard (Rail R42)**: checks mounted guest usage vs available space under `/var/tmp/vm2lxc` (used + 10% + 128 MiB reserve) BEFORE writing a byte of archive. Fake host only.
+  - **RRD sizing choices (Decision D8)**: `--size keep|recommended|lean` on `convert`, `size=` in `--answers`, and one-screen `Sizing (RRD)` preset in `menu_convert_hub` (<24h keeps VM size). Fake host only.
+  - **Machine-readable `--json`**, **soak-period dashboard (`vm2lxc status [--soak-days N]`, D10)**, and **post-conversion audit (`vm2lxc verify <ct>`, D12 / Rail R43)** with critical dual-run conflict detection and exact-argv allowlisted read-only `pct exec` probes. Fake host only.
+- **535 tests pass, 0 failed, 1 skipped on larry** (no `strace` here; 0 skipped where installed), `shellcheck` clean, `gitleaks` clean. Every new bugfix and safety rail (R41-R43 + R35 + audit fixes) was mutation-tested: **15/15 mutants killed** (after strengthening R35 `ui_spawn`).
+- **Run for real** on a Proxmox VE 9.2.28 host (LVM-thin, 2026-11-17) against the four disposable test VMs 600-603, each converted into a container and undone again: Debian 12 cloud image, a two-disk Debian, Alpine, Ubuntu 24.04 with Tailscale.
+- **ZFS and the 2026-11-18 / 2026-12-10 features (R39-R43, D7/D8/D10/D12, `--json`) have NOT yet run on real hardware**: fake/unit tested only.
 - Grok 4.7 produced no review in four attempts (below); an independent fresh-context box review replaced it.
 
 ## What exists
 
 | Command | State | Notes |
 |---|---|---|
-| `menu` (or bare `vm2lxc`) | built, fakes only | the D7 front-end; **not yet driven by a person on a real host** |
-| `preflight <vmid>` | config part real-host verified; the look inside (R40) fake only | verdict (exit 0/10/20), disk and NIC plan, RAM/CPU sizing from RRD, and now the 12 guest checks from inside the disk |
-| `scan [vmid...]` | config part real-host verified; the look inside (R40) fake only | ranks by verdict then RAM saved; ids restrict it; looks inside each non-RED VM |
+| `menu` (or bare `vm2lxc`) | built, fakes only | D7/D8 front-end with `Sizing (RRD)` preset, `Verify`, `Status`, result screen, R35 `ui_spawn`; **not yet driven by a person on a real host** |
+| `preflight <vmid>` | config part real-host verified; R40 look-inside & `--json` fake only | verdict (exit 0/10/20), disk and NIC plan, RAM/CPU sizing from RRD, 12 guest checks |
+| `scan [vmid...]` | config part real-host verified; R40 look-inside & `--json` fake only | ranks by verdict then RAM saved; ids restrict it; looks inside each non-RED VM |
 | `inspect <vmid>` | real-host verified (LVM-thin) | plan; `--yes` snapshots, mounts read-only, runs the 12 guest checks, tears down |
 | `cleanup` | real-host verified | lists, and with `--yes` removes, what a crashed run left; does not mistake a committed conversion for a crash |
-| `convert <vmid>` | real-host verified (LVM-thin, 4 guest types) | stop-and-copy; unprivileged container; the VM's MAC; extra disks as mount points; `--start` for the cutover |
+| `convert <vmid>` | core real-host verified (LVM-thin, 4 guest types); R39/R41/R42/D8 fake only | stop-and-copy; unprivileged container; VM's MAC; extra disks as mount points; `--size`; `--start` for cutover |
+| `verify <ct>` | built, fakes only | read-only post-conversion audit (D12/R43): tag, dual-run conflict guard, `onboot`, MAC parity, init/net/mounts/TUN; exit 0/10/20; `--json` |
+| `status` | built, fakes only | read-only dashboard (D10): active undoable conversions + soak progress (`--soak-days N`), unfinished runs, lock state; `--json` |
 | `undo <ct>` | real-host verified | destroys the container (only with its run tag), starts the VM if it was running; never while the container runs |
 
 ## Real-host evidence (2026-11-17, hex, PVE 9.2.28, test VMs 600-603 only)
@@ -76,8 +73,7 @@ Front page: `README.md`. Designs: `docs/snapshot-layer.html` (rails R1-R21) and 
   port keeps the host's name inside the container.
 - **The menu has only run against fakes** (a scripted whiptail, a fake host). The real whiptail in a real terminal, the
   terminal-size fallback and the look of the screens are unverified.
-- Not built: `--live` two-pass copy (D2), the sizing choice (D8), the verified vzdump backup
-  (D9), the soak period (D10), the post-conversion compare (D12).
+- Not built: `--live` two-pass copy (D2), the verified vzdump backup (D9), Tailscale state hand-back on `undo`. (D8 sizing choices, D10 soak tracking, and D12 post-conversion `verify` are now built and tested against fakes.)
 
 ## Look inside by default (R40) and the result screen
 

@@ -11,8 +11,8 @@
   <tr>
     <td align="center"><b>Source disks written</b><br><code>0</code><br><sub>sha256-checked</sub></td>
     <td align="center"><b>Real-host round trips</b><br><code>4</code> guest types<br><sub>PVE 9.2 · LVM-thin</sub></td>
-    <td align="center"><b>Tests</b><br><code>506</code><br><sub>0 skipped with strace</sub></td>
-    <td align="center"><b>Safety rails</b><br><code>40</code><br><sub>each mutation-tested</sub></td>
+    <td align="center"><b>Tests</b><br><code>535</code><br><sub>0 skipped with strace</sub></td>
+    <td align="center"><b>Safety rails</b><br><code>43</code><br><sub>each mutation-tested</sub></td>
     <td align="center"><b>Status</b><br><code>alpha</code><br><sub>read the limits</sub></td>
   </tr>
 </table>
@@ -20,7 +20,7 @@
 <p align="center"><sub>
 <a href="#the-30-second-version">30 seconds</a> ·
 <a href="#why-this-exists">Why</a> ·
-<a href="#the-six-commands">Commands</a> ·
+<a href="#the-commands">Commands</a> ·
 <a href="#quick-start">Quick start</a> ·
 <a href="#the-whole-process-step-by-step">The process</a> ·
 <a href="#what-it-looks-at-the-12-guest-checks">Guest checks</a> ·
@@ -89,16 +89,18 @@ offer no real rollback. vm2lxc is built around the opposite defaults:
 | **Fail safe, not clever** | One door for every host command: an allowlist of exact argument shapes. Identity is re-checked before anything is destroyed. |
 | **Deterministic** | No AI, no heuristics you cannot read. A few thousand lines of plain bash you can audit in an afternoon. |
 
-## The six commands
+## The commands
 
-<p align="center"><img src="docs/img/commands.svg" alt="The six commands: preflight, scan, inspect, convert, undo, cleanup" width="100%"></p>
+<p align="center"><img src="docs/img/commands.svg" alt="Core commands: preflight, scan, inspect, convert, undo, cleanup" width="100%"></p>
 
 | Command | What it does | Changes the host? |
 |---|---|---|
-| `preflight <vmid>` | verdict (exit 0/10/20), disk and NIC plan, RAM/CPU sizing from the VM's RRD history, and the 12 guest checks from inside the disk | no VM; it takes a read-only snapshot of the disk and removes it again (`--no-inspect` skips that) |
-| `scan [vmid...]` | ranks VMs by verdict and RAM you would save, looking inside each disk the config did not already rule out | same as preflight |
+| `preflight <vmid>` | verdict (exit 0/10/20), disk and NIC plan, RAM/CPU sizing from the VM's RRD history, and the 12 guest checks from inside the disk (`--json` supported) | no VM; it takes a read-only snapshot of the disk and removes it again (`--no-inspect` skips that) |
+| `scan [vmid...]` | ranks VMs by verdict and RAM you would save, looking inside each disk the config did not already rule out (`--json` supported) | same as preflight |
 | `inspect <vmid>` | plan; with `--yes` snapshots, mounts read-only, runs the 12 guest checks, tears down | only with `--yes` |
-| `convert <vmid>` | plan; with `--yes` builds a **new** container from the VM | only with `--yes` |
+| `convert <vmid>` | plan; with `--yes` builds a **new** container from the VM (supports `--size keep|recommended|lean`, USB passthrough, Tailscale `/dev/net/tun`, staging-space pre-check) | only with `--yes` |
+| `verify <ct>` | read-only post-conversion audit: ownership tag, dual-run conflict guard, VM `onboot`, MAC parity, and (when running) init, network, mounts, TUN, listening ports (`--json` supported) | never (read-only allowlist R43) |
+| `status` | read-only dashboard of active conversions, soak window (`--soak-days N`), unfinished runs, and run-lock state (`--json` supported) | never (read-only) |
 | `undo <ct>` | shows what it will do; with `--yes` destroys the container and starts the VM again | only with `--yes` |
 | `cleanup` | lists, and with `--yes` removes, what a crashed run left behind | only with `--yes` |
 
@@ -125,12 +127,14 @@ VM2LXC_FIXTURE_DIR=$PWD/tests/fixtures/pve9-real ./vm2lxc convert 603 --ctid 900
 until you add `--yes`:
 
 ```bash
-./vm2lxc scan 600 601            # name the VMs: scan never reads the others
+./vm2lxc scan 600 601            # name the VMs: scan never reads the others (add --json for scripts)
 ./vm2lxc preflight 600           # verdict + reasons + sizing from the VM's own history
-./vm2lxc convert 600 --ctid 610  # the plan: nothing is executed
-./vm2lxc convert 600 --ctid 610 --yes            # build the container, leave it STOPPED
-pct start 610                                    # cut over when you are ready
-./vm2lxc undo 610 --yes                          # changed your mind: container gone, VM back
+./vm2lxc convert 600 --ctid 610 --size recommended   # plan with RRD sizing: nothing is executed
+./vm2lxc convert 600 --ctid 610 --yes                # build the container, leave it STOPPED
+pct start 610                                        # cut over when you are ready
+./vm2lxc verify 610                                  # read-only audit: dual-run, MAC, mounts, init, net
+./vm2lxc status                                      # active conversions, soak window, unfinished runs
+./vm2lxc undo 610 --yes                              # changed your mind: container gone, VM back
 ```
 
 **Prefer a menu?** Run `./vm2lxc` at a terminal (or `./vm2lxc menu`). It is a front-end for exactly the commands above:
@@ -256,7 +260,7 @@ Before anything is built, vm2lxc looks **inside the disk** (read-only) and repor
 
 | Check | Level | What it looks for | What happens |
 |---|---|---|---|
-| `os-release` | info | the distro and version | mapped to a Proxmox `ostype` (the container is still created `unmanaged`) |
+| `os-release` | info / RED | the distro and version (RED on BSD/appliance OS IDs like `opnsense`, `freebsd`, `haos`, `vyos`) | mapped to a Proxmox `ostype` (the container is still created `unmanaged`) |
 | `docker` | RED | Docker, Podman or containerd data or daemon | refused in v1: layers are not safe to copy blindly |
 | `kernel-modules` | RED / YELLOW | DKMS or out-of-tree modules (RED); modules loaded at boot (YELLOW) | the container has no kernel of its own |
 | `nfs-server` | RED | a kernel NFS server (`nfs-kernel-server`, `/etc/exports`) | an unprivileged container cannot run `nfsd` |
@@ -283,7 +287,8 @@ touch a real-root file.
 | fstab lines naming the VM's disks (`UUID=`, `LABEL=`, `PARTUUID=`, `/dev/...`) commented out, `.vm2lxc-orig` backup kept | the disks are gone; a missing device would hang boot |
 | `cloud-init` disabled (`/etc/cloud/cloud-init.disabled`) | it must not rewrite the network, hostname or SSH keys on first boot |
 | netplan `match: macaddress:` + `set-name:` removed (cloud-init's exact shape only), backup kept | a container's veth has no permanent MAC, so `networkd` would leave the NIC unmanaged (**found on real hardware**) |
-| `serial-getty@ttyS0` and `sys-kernel-{config,debug,tracing}.mount` masked | they can never work in an unprivileged container |
+| `serial-getty@ttyS0`, `qemu-guest-agent`, and `sys-kernel-{config,debug,tracing}.mount` masked | they can never work in an unprivileged container |
+| `/dev/net/tun` mapped automatically when Tailscale is present (R41) | unprivileged containers need TUN passthrough for `tailscaled` |
 | `machine-id`, SSH host keys, hostname **kept** | it is the same machine, moved |
 
 ## When things go wrong
@@ -323,8 +328,8 @@ stateDiagram-v2
 <p align="center"><img src="docs/img/safety.svg" alt="Eight safety layers around your VM" width="100%"></p>
 
 A tool that runs as root on a hypervisor and destroys things has to be built as if every line will meet a bad day.
-The full designs, with failure matrices, are in [`docs/snapshot-layer.html`](docs/snapshot-layer.html) (rails R1-R21),
-[`docs/convert.html`](docs/convert.html) (rails R22-R29 and R39, USB; R40, the look inside by scan and preflight, is in [`docs/snapshot-layer.html`](docs/snapshot-layer.html)) and [`docs/menu.html`](docs/menu.html) (rails R30-R38, the menu). In short:
+The full designs, with failure matrices, are in [`docs/snapshot-layer.html`](docs/snapshot-layer.html) (rails R1-R21, R40),
+[`docs/convert.html`](docs/convert.html) (rails R22-R29, R39 USB, R41 Tailscale TUN, R42 staging-space guard, R43 read-only verify probes) and [`docs/menu.html`](docs/menu.html) (rails R30-R38, the menu). In short:
 
 1. **The source is never written.** It is only the origin of a snapshot. A VM's only changes are a graceful shutdown,
    `onboot 0`, and (by `undo`) start and `onboot 1`. Its disk was sha256-checked before and after a real conversion.
@@ -349,10 +354,10 @@ The full designs, with failure matrices, are in [`docs/snapshot-layer.html`](doc
 
 | Area | Ability |
 |---|---|
-| **Assess** | red / yellow / green verdict with reasons; sizing recommendation (p95 and max RAM, a confidence label, lean / recommended / keep) from the VM's own RRD history; ranks every VM on the node by verdict and RAM saved |
-| **Inspect** | a read-only look inside any VM disk: snapshot, loop device, read-only mount, 12 guest checks, then everything removed again |
-| **Convert** | a new **unprivileged** container with the VM's exact MAC, bridge and VLAN, hostname, RAM and cores; multi-disk VMs (boot disk to rootfs, each extra disk to a mount point at the path its fstab names); stop-and-copy for a consistent copy |
-| **Cut over** | `--start` starts the container; otherwise it waits stopped until you `pct start` it |
+| **Assess** | red / yellow / green verdict with reasons; sizing recommendation (p95 and max RAM, a confidence label, lean / recommended / keep) from the VM's own RRD history; ranks every VM on the node by verdict and RAM saved; `--json` output for automation |
+| **Inspect** | a read-only look inside any VM disk: snapshot, loop device, read-only mount, 12 guest checks (dpkg, apk, Arch pacman, binary/config fallbacks), then everything removed again |
+| **Convert** | a new **unprivileged** container with the VM's exact MAC, bridge and VLAN, hostname, RAM and cores (`--size keep|recommended|lean` or manual override); multi-disk VMs; USB passthrough (R39); Tailscale `/dev/net/tun` (R41); staging free-space guard (R42); stop-and-copy |
+| **Cut over & Verify** | `--start` starts the container; `verify <ct>` audits ownership tag, dual-run conflicts, VM `onboot`, MAC parity, init, network, mounts and TUN (read-only, R43); `status` tracks soak periods (`--soak-days N`) |
 | **Undo** | destroys the container (only if it carries this run's tag) and starts the VM again; says plainly if the VM was stopped before |
 | **Recover** | `cleanup` finishes any run a crash left behind, from the journal |
 | **Protect** | a journal, an allowlist, identity re-checks, a chroot-style guest reader, signal-proof teardown |
@@ -366,7 +371,7 @@ The full designs, with failure matrices, are in [`docs/snapshot-layer.html`](doc
 | xfs, btrfs | implemented, not yet mounted for real |
 | Debian, Ubuntu, Alpine guests | verified |
 | other distros (Arch, Fedora/RHEL family, ...) | detected; expected to work, **not tested** |
-| cloud-init / netplan, ifupdown, systemd-networkd, OpenRC | handled |
+| cloud-init / netplan (single & double quoted), ifupdown, systemd-networkd, NetworkManager, ifcfg, OpenRC | handled |
 
 ## Proven on real hardware
 
@@ -391,12 +396,9 @@ its cloud image ships the packages and a stock `multipath.conf`.
 Also: the read-only engine underneath (`inspect`) was crash-tested with 61 injected `SIGKILL`/`SIGTERM`/`SIGHUP` runs on
 the same host, and an independent fresh-context review found 12 issues, all fixed (rails R1-R21).
 
-**506 tests** (0 skipped when `strace` is installed; one test skips without it), `shellcheck` clean. A stateful fake of `zfs`, LVM, `losetup`, `mount`, `qm` and `pct` drives
-every row of the failure matrix. Every safety rail was **mutation-tested**: revert it, and a test goes red (more than 80
-reversals; the few that first survived exposed real gaps in the tests, and were closed). The menu's rails (R30-R38) got
-the same treatment: 43 reversals, all caught, after three tests that first let one through were strengthened. So did the USB
-rail (R39): 15 reversals, all caught, and the look inside (R40) and the menu's result screen: 17 reversals, all caught after two
-tests that first let one through were strengthened.
+**535 tests** (0 skipped when `strace` is installed; one test skips without it), `shellcheck` clean. A stateful fake of `zfs`, LVM, `losetup`, `mount`, `qm` and `pct` drives
+every row of the failure matrix. Every safety rail was **mutation-tested**: revert it, and a test goes red (more than 100
+reversals across R1-R43; every survivor exposed a real test gap and was strengthened, including a vacuous background-job signal test in R35 caught on 2026-12-10).
 
 ## Command reference
 
@@ -406,12 +408,16 @@ tests that first let one through were strengthened.
 | `--ctid N` | the container id to create (default: the next free id) |
 | `--start` | start the container when done (the cutover); default is to leave it stopped |
 | `--privileged` | create a privileged container (default: unprivileged) |
-| `--memory MB`, `--cores N`, `--hostname NAME` | override what is taken from the VM |
+| `--size MODE` | `convert`: RRD sizing preset: `keep` (default), `recommended`, or `lean` (under 24h keeps VM size) |
+| `--memory MB`, `--cores N`, `--hostname NAME` | override what is taken from the VM (or from `--size`) |
+| `--json` | `preflight`, `scan`, `status`, `verify`: emit machine-readable JSON on stdout |
+| `--soak-days N` | `status`: soak window in days before noting a VM is ready to retire (default: `7`) |
+| `--no-inspect` | `preflight`, `scan`: skip disk snapshots, config checks only (provisional) |
 | `--node NAME` | PVE node name (default: this host's short name) |
 
 | Exit | Meaning |
 |---|---|
-| `0` / `10` / `20` | `preflight`: green / yellow / red |
+| `0` / `10` / `20` | `preflight` (green / yellow / red) and `verify` (pass / warn / fail) |
 | `64` | bad usage |
 | `65` | the VM's disks cannot be planned (unsupported storage, unreadable path) |
 | `66` | VM not found, or nothing to undo |
@@ -428,21 +434,21 @@ tests that first let one through were strengthened.
 - **Tailscale:** the node state is copied and the output warns loudly, but `undo` does not copy state back into the VM.
   The VM and the container are *one* node: never run both.
 - **Privileged containers** (`--privileged`) are implemented but untested on hardware.
-- The container keeps the guest's kernel and initramfs packages (unused). Staging needs free space in `/var/tmp`
-  about the size of the guest. One filesystem per extra disk.
+- The container keeps the guest's kernel and initramfs packages (unused). Staging checks free space under `/var/tmp`
+  before archiving (R42), and still needs about the guest's used space plus headroom. One filesystem per extra disk.
 - **Everything written in the container after the conversion is lost by `undo`.** It does not copy data back.
-- No vzdump safety backup, sizing choice or soak-period reminder yet.
-- **The menu has not been driven by a person on a real host yet.** Its tests use a scripted stand-in for whiptail and a
-  fake host; the real whiptail in a real terminal is the one thing they cannot show.
+- No verified `vzdump` safety backup before VM retirement yet (and vm2lxc never deletes a VM).
+- **The newer features (menu, R39 USB, R40 always-inspect, R41 Tailscale TUN, R42 staging guard, D8 `--size`, D10 `status`, D12/R43 `verify`, `--json`, Arch/NM/ifcfg checks)** have only run against unit tests, the stateful fake host, and the scripted whiptail so far, not yet on a real Proxmox host.
 
-**Roadmap:** a real ZFS run, XFS/btrfs guests and other distros; `--live` two-pass copy (bulk from the snapshot, delta at
-cutover); a verified `vzdump` backup before anything is offered for removal; a soak period; Tailscale hand-back on `undo`.
+**Roadmap:** a real ZFS run, XFS/btrfs guests and other distros; real-host validation of the menu and R39-R43; `--live` two-pass copy (bulk from the snapshot, delta at
+cutover); a verified `vzdump` backup before anything is offered for removal; Tailscale hand-back on `undo`.
 
 ## Development
 
 ```bash
-make lint      # shellcheck -x on everything
-make test      # bats --recursive tests   (bats --jobs 4 --recursive tests is faster, needs GNU parallel)
+make lint       # shellcheck -x on everything
+make test       # bats --recursive tests
+make test-fast  # bats --jobs 4 --recursive tests (needs GNU parallel)
 ```
 
 Needs `bash` 4.4+, `jq`, `shellcheck`, `bats`, and optionally `strace`. No Proxmox host needed: the tests run the real code
@@ -457,10 +463,10 @@ against canned data and a fake storage host. See [CONTRIBUTING.md](CONTRIBUTING.
 | `lib/preflight.sh`, `lib/scan.sh` | the commands that rank and judge a VM (they look inside through `inspect_overlay` in `lib/inspect.sh`) |
 | `lib/snapplan.sh` | the pure snapshot plan |
 | `lib/hostexec.sh` | **the only file that may change the host**: allowlist, journal, lock, handlers, teardown |
-| `lib/inspect.sh`, `lib/convert.sh` | `inspect`, `cleanup`, `convert`, `undo` |
-| `lib/ui.sh`, `lib/menu.sh` | the menu (D7): whiptail and plain prompts, the answers file, the progress bar, the review screens |
+| `lib/inspect.sh`, `lib/convert.sh`, `lib/verify.sh` | `inspect`, `cleanup`, `convert`, `undo`, `verify`, `status` |
+| `lib/ui.sh`, `lib/menu.sh` | the menu (D7/D8): whiptail and plain prompts, the answers file, the progress bar, the review screens |
 | `docs/` | the three design pages with rails and failure matrices, and the diagrams in `docs/img/` |
-| `tests/` | 17 bats files, a stateful fake host, stub PVE binaries, a scripted whiptail, two fixture hosts |
+| `tests/` | 20 bats files, a stateful fake host, stub PVE binaries, a scripted whiptail, two fixture hosts |
 
 ## FAQ
 

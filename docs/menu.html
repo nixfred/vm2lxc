@@ -47,7 +47,7 @@ code path of its own that touches the host, so it cannot do anything the command
 
 <h2>3. The screens</h2>
 <p><b>Main menu</b> (Enter takes the highlighted default, Esc quits; the default is <i>Scan</i>, the safe first look):
-Scan, Preflight, Inspect, Convert, Undo, Clean up, Quit.</p>
+Scan, Preflight, Inspect, Convert, Undo, Clean up, Verify, Status, Quit.</p>
 <p><b>VM list</b>: the ranked scan as a menu, best candidate highlighted (first green VM by RAM saved). A RED VM can be picked; its own plan refuses it.</p>
 <p><b>The review hub</b>: one screen with the plan, every setting, Continue, Back and Quit. Nothing scrolls and nothing is hidden behind a second page.</p>
 <pre>
@@ -88,7 +88,7 @@ a copy of the code and the tests that guard it must go red (results in <code>STA
 <tr><td>R32</td><td>No terminal and no answers file: refuse (64). The menu never hangs waiting for a person who is not there, and never defaults into an action.</td><td><code>ui_init</code></td></tr>
 <tr><td>R33</td><td>The answers file is data, never code: only whitelisted keys, every value validated by the same rules as the command line, a duplicate or unknown key is an error, no control characters, at most 4 KiB, a regular file that is not writable by group or others and is owned by you or root. A key that does not belong to the chosen action is an error (a misspelt <code>ctid</code> must not be ignored). It can never execute on its own. <code>--answers</code> on any command except <code>menu</code> is a usage error.</td><td><code>answers_load</code>, <code>menu_answers</code>, <code>vm2lxc</code></td></tr>
 <tr><td>R34</td><td>Nothing reaches whiptail that it could read as an option: any word starting with <code>-</code> gets a leading space. VM names were already neutralised by the scan (<code>sanitize_text</code>), and text is never interpreted.</td><td><code>ui_safe</code></td></tr>
-<tr><td>R35</td><td>While a run is active, Ctrl-C does not kill the menu: the engine keeps its own handler, which tears the run down, and the menu waits for it and then shows the result. The engine is started with default signal handling so that handler works. A second Ctrl-C (which interrupts the menu's <code>wait</code>) changes nothing: the menu goes on waiting, each run has its own exit-code file, and a teardown the second signal cut short is reported as <code>INCOMPLETE</code> with the way out, <code>vm2lxc cleanup --yes</code>.</td><td><code>ui_run</code></td></tr>
+<tr><td>R35</td><td>While a run is active, Ctrl-C does not kill the menu: the engine keeps its own handler, which tears the run down, and the menu waits for it and then shows the result. Because a background job in a non-interactive shell inherits <code>SIG_IGN</code> for <code>SIGINT</code>/<code>SIGQUIT</code> (POSIX), <code>ui_spawn</code> re-execs through <code>perl</code> (or <code>python3</code>) with default dispositions restored so the engine can arm its trap. A second Ctrl-C (which interrupts the menu's <code>wait</code>) changes nothing: the menu goes on waiting, each run has its own exit-code file, and a teardown the second signal cut short is reported as <code>INCOMPLETE</code> with the way out, <code>vm2lxc cleanup --yes</code>.</td><td><code>ui_spawn</code>, <code>ui_run</code></td></tr>
 <tr><td>R36</td><td>The menu's scratch directory is private (0700) and removed when it ends, by two audited helpers in <code>lib/hostexec.sh</code>, the one file that may change anything: <code>scratch_new</code>, and <code>scratch_free</code>, which removes only a directory named <code>vm2lxc-menu.XXXXXX</code> directly under the temp directory, owned by you, not a symlink, holding nothing but plain files (it checks everything before it deletes anything, uses no glob and no recursion, and runs <code>command -p rm</code> so a hostile <code>PATH</code> is not trusted). The progress file is only written if it is an existing plain file (never a symlink: the engine runs as root) and is parsed strictly: a malformed line is dropped, nothing is evaluated.</td><td><code>scratch_new</code>, <code>scratch_free</code>, <code>ui_init</code>, <code>ui_cleanup</code>, <code>progress_emit</code>, <code>ui_progress_parse</code></td></tr>
 <tr><td>R37</td><td>The plain-prompt fallback is the same flow with the same defaults, and a closed input quits instead of looping.</td><td><code>ui_menu</code>, <code>ui_input</code>, <code>ui_yesno</code></td></tr>
 <tr><td>R38</td><td>The convert review screen shows every setting at once and validates each before it is used: container id (free, 100 or higher), hostname (RFC 1123), RAM, cores. Privileged asks first.</td><td><code>menu_convert_hub</code></td></tr>
@@ -126,7 +126,9 @@ continue = yes
 <tr><td>scan</td><td><code>action</code></td></tr>
 <tr><td>preflight</td><td><code>action</code>, <code>vm</code> (the exit code is the verdict: 0 / 10 / 20)</td></tr>
 <tr><td>inspect</td><td><code>action</code>, <code>vm</code>, <code>continue</code></td></tr>
-<tr><td>convert</td><td><code>action</code>, <code>vm</code>, <code>ctid</code>, <code>hostname</code>, <code>memory</code>, <code>cores</code>, <code>privileged</code>, <code>start</code>, <code>continue</code></td></tr>
+<tr><td>convert</td><td><code>action</code>, <code>vm</code>, <code>ctid</code>, <code>hostname</code>, <code>memory</code>, <code>cores</code>, <code>size</code>, <code>privileged</code>, <code>start</code>, <code>continue</code></td></tr>
+<tr><td>verify</td><td><code>action</code>, <code>ct</code> (read-only audit; exits 0 / 10 / 20)</td></tr>
+<tr><td>status</td><td><code>action</code> (read-only soak &amp; run dashboard)</td></tr>
 <tr><td>undo</td><td><code>action</code>, <code>ct</code>, <code>continue</code></td></tr>
 <tr><td>cleanup</td><td><code>action</code>, <code>continue</code></td></tr>
 </table>
@@ -140,7 +142,7 @@ A plan the engine refuses (a RED VM, an id in use) stays refused and its exit co
 <li><b>Ctrl-C</b> is tested (one signal, and a second one in the middle of the teardown), but with the scripted whiptail and a signal sent to the process group. A real terminal and the real whiptail are not in the loop.</li>
 <li>A <b>second Ctrl-C during the engine's teardown</b> cuts that step short, because <code>timeout --foreground</code> hands the signal to the tool in flight. That is the engine's existing behaviour, not the menu's: the teardown stops as INCOMPLETE and says so, the menu shows it with the way out, and <code>vm2lxc cleanup --yes</code> finishes the job (tested end to end).</li>
 <li>The terminal-size check (72x18) and the <code>TERM=dumb</code> fallback are read from the real terminal, which the tests do not have.</li>
-<li>Not part of D7 and not built here: sizing choices (D8), the verified vzdump backup (D9), the soak period (D10), <code>--live</code> (D2).</li>
+<li>Not part of D7 and still unbuilt: the verified vzdump backup (D9) and <code>--live</code> two-pass copy (D2). Sizing choices (D8), soak tracking (D10) and post-conversion verify (D12) are now built and wired into the menu (tested against fakes).</li>
 </ul>
 </main>
 </body>
