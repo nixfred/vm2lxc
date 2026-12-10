@@ -33,6 +33,7 @@ CONV_MPS=()   # "key|mpN|storage|size_gb"
 CONV_OPTS=()  # pct create options after the archive, as '--name' 'value' pairs
 CONV_NOTES=() # things worth printing
 CONV_USB_LOST=() # usbN settings that could NOT be mapped, repeated in the final summary (R39: never silent)
+CONV_TUN_MAPPED=0 CONV_TUN_MISSING=0 # Tailscale /dev/net/tun passthrough outcome (R41)
 
 # conv_hostname <vm name> <ctid>: an RFC 1123 label from the VM's name
 conv_hostname() {
@@ -143,6 +144,63 @@ conv_fs_ids() {
   CONV_LABEL=${CONV_LABEL//[^A-Za-z0-9_.-]/}
 }
 
+# --- staging free-space guard (rail R42) -------------------------------------------------------------
+
+# conv_fs_used_kb <mounted-path>: used KiB on the guest filesystem (statvfs on real mounts; du on fake dirs).
+conv_fs_used_kb() {
+  if [[ ${VM2LXC_TEST_EXEC:-} == 1 && ${VM2LXC_TEST_USED_KB:-} =~ ^[0-9]+$ ]]; then
+    printf '%s' "$VM2LXC_TEST_USED_KB"
+    return 0
+  fi
+  if pve_fixture_mode; then
+    du -sk -- "$1" 2>/dev/null | awk '{ print $1 }'
+  else
+    df -Pk -- "$1" 2>/dev/null | awk 'NR == 2 { print $3 }'
+  fi
+}
+
+# conv_dir_avail_kb <dir>: available KiB on the filesystem holding <dir> (walks up to nearest existing parent).
+conv_dir_avail_kb() {
+  local d=$1
+  if [[ ${VM2LXC_TEST_EXEC:-} == 1 && ${VM2LXC_TEST_AVAIL_KB:-} =~ ^[0-9]+$ ]]; then
+    printf '%s' "$VM2LXC_TEST_AVAIL_KB"
+    return 0
+  fi
+  while [[ ! -d $d && $d != / ]]; do d=${d%/*}; [[ -n $d ]] || d=/; done
+  df -Pk -- "$d" 2>/dev/null | awk 'NR == 2 { print $4 }'
+}
+
+# conv_check_stage_space <stage-root> <mnt1> [mnt2...]: refuse BEFORE archiving if staging lacks space (R42).
+conv_check_stage_space() {
+  local sr=$1 m u used=0 avail needed used_mb need_mb avail_mb
+  shift
+  for m in "$@"; do
+    u=$(conv_fs_used_kb "$m")
+    if [[ ! $u =~ ^[0-9]+$ ]]; then
+      CONV_NOTES+=("staging space check skipped: could not read used size of $m")
+      return 0
+    fi
+    used=$((used + 10#$u))
+  done
+  avail=$(conv_dir_avail_kb "$sr")
+  if [[ ! $avail =~ ^[0-9]+$ ]]; then
+    CONV_NOTES+=("staging space check skipped: could not read free space under $sr")
+    return 0
+  fi
+  avail=$((10#$avail))
+  # 10% tar header/alignment overhead plus 128 MiB reserve so we never fill /var/tmp or /
+  needed=$((used + used / 10 + 131072))
+  used_mb=$(((used + 1023) / 1024))
+  need_mb=$(((needed + 1023) / 1024))
+  avail_mb=$((avail / 1024))
+  if ((avail < needed)); then
+    PLAN_ERR="not enough free space in $sr to stage the archives: need about $(fmt_mb "$need_mb") (guest uses $(fmt_mb "$used_mb") plus headroom), only $(fmt_mb "$avail_mb") free. Free space under $sr and retry. Nothing was changed."
+    return 1
+  fi
+  CONV_NOTES+=("staging space check ($sr): guest uses $(fmt_mb "$used_mb"), need ~$(fmt_mb "$need_mb"), $(fmt_mb "$avail_mb") free")
+  return 0
+}
+
 # --- inputs, from the VM's own config ---------------------------------------------------------------------
 
 # conv_inputs <vmid> <run>: everything that does not need the guest. rc 1 + PLAN_ERR on a problem.
@@ -150,6 +208,7 @@ conv_inputs() {
   local vmid=$1 run=$2 i key kind size_mb boot_i=-1 n_mp=0 mpn
   PLAN_ERR=""
   CONV_NICS=() CONV_MPS=() CONV_OPTS=() CONV_NOTES=() CONV_USB_LOST=()
+  CONV_TUN_MAPPED=0 CONV_TUN_MISSING=0
   CONV_PRIV=$OPT_PRIVILEGED
   CONV_MAPBASE=$(conv_subuid_base)
 
@@ -331,6 +390,27 @@ conv_decide() {
       CONV_NOTES+=("$ukey (${QMC[$ukey]%%,*}) was NOT mapped: $USB_NOTE")
     fi
   done < <(qmc_keys '^usb[0-9]+$')
+
+  # Tailscale needs /dev/net/tun inside an unprivileged container (D3, rail R41).
+  if ((GUEST_HAS_TAILSCALE)); then
+    if [[ ${VM2LXC_TEST_EXEC:-} == 1 && ${VM2LXC_TEST_NO_TUN:-0} == 1 ]] || { ! pve_fixture_mode && [[ ! -c /dev/net/tun ]]; }; then
+      CONV_TUN_MISSING=1
+      CONV_NOTES+=("Tailscale detected, but /dev/net/tun is missing on this host: pass --dev$ndev /dev/net/tun (or use Tailscale userspace networking) before starting the container")
+    else
+      opts_dev+=("--dev$ndev" /dev/net/tun)
+      ndev=$((ndev + 1))
+      CONV_TUN_MAPPED=1
+      CONV_NOTES+=("Tailscale detected: mapped /dev/net/tun into the container so tailscaled can open its tunnel device (D3)")
+    fi
+  fi
+
+  # Rail R42: check free space under stage_root BEFORE writing a single byte of archive.
+  local -a src_mnts=("$GUEST_ROOT")
+  for m in "${plan_mp[@]}"; do
+    IFS='|' read -r _ mnt _ <<<"$m"
+    src_mnts+=("$mnt")
+  done
+  conv_check_stage_space "$(stage_root)" "${src_mnts[@]}" || return 1
 
   if conv_netplan_mac_match "$GUEST_ROOT"; then
     CONV_NOTES+=("the guest's netplan matches the NIC by MAC address (cloud-init does this); a container's veth has no permanent MAC, so the copy's netplan is changed to match by interface name (originals kept as *.vm2lxc-orig)")
@@ -560,6 +640,11 @@ conv_summary() {
   printf '  To go back:  vm2lxc undo %s --yes   (destroys the container, starts the VM again)\n' "$CONV_CTID"
   printf '  NEVER start VM %s while container %s runs: they share one MAC address.\n' "$vmid" "$CONV_CTID"
   if ((GUEST_HAS_TAILSCALE)); then
+    if ((CONV_TUN_MAPPED)); then
+      printf '  /dev/net/tun was mapped into the container so Tailscale works unprivileged.\n'
+    elif ((CONV_TUN_MISSING)); then
+      printf '  WARNING: /dev/net/tun was NOT present on the host; add it with pct set or enable userspace networking.\n'
+    fi
     printf '  Tailscale state was copied: the VM and the container are ONE node. Do not run both.\n'
   fi
 }

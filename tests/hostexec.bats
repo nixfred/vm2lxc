@@ -1036,16 +1036,19 @@ ST="/stage-placeholder"
   refused pct create 900 "$ar" --hostname
 }
 
-@test "allowlist pct create --devN (R39): only a USB bus node or a ttyUSB/ttyACM port, no options" {
+@test "allowlist pct create --devN (R39, R41): only USB bus node, ttyUSB/ttyACM port, or /dev/net/tun, no options" {
   conv_bind
   local ar="$VM2LXC_STAGE_ROOT/rtest01/rootfs.tar"
-  run hc_pct create 900 "$ar" --dev0 /dev/bus/usb/001/004 --dev1 /dev/ttyUSB0 --dev2 /dev/ttyACM12 --dev15 /dev/bus/usb/010/127
+  run hc_pct create 900 "$ar" --dev0 /dev/bus/usb/001/004 --dev1 /dev/ttyUSB0 --dev2 /dev/ttyACM12 --dev3 /dev/net/tun --dev15 /dev/bus/usb/010/127
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   refused pct create 900 "$ar" --dev0 /dev/sda
   refused pct create 900 "$ar" --dev0 /dev/mem
   refused pct create 900 "$ar" --dev0 /dev/nvme0n1
   refused pct create 900 "$ar" --dev0 /dev/kvm
   refused pct create 900 "$ar" --dev0 /dev/dri/card0
+  refused pct create 900 "$ar" --dev0 /dev/net/tun0
+  refused pct create 900 "$ar" --dev0 /dev/net/tun/x
+  refused pct create 900 "$ar" --dev0 '/dev/net/tun,mode=0666'
   refused pct create 900 "$ar" --dev0 /dev/bus/usb/001/004/
   refused pct create 900 "$ar" --dev0 /dev/bus/usb/1/4
   refused pct create 900 "$ar" --dev0 /dev/bus/usb/001

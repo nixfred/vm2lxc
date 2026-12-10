@@ -815,3 +815,60 @@ go102() { # <fixture dir> <args...>
   [ ! -e "$FAKE_STATE/ct/$CT/conf" ]
   zfs_has "rpool/data/vm-102-disk-0"
 }
+
+# --- Tailscale /dev/net/tun passthrough (rail R41) and staging free-space guard (rail R42) --------------------------
+
+@test "convert (R41): a guest with Tailscale automatically gets /dev/net/tun mapped and noted" {
+  seed_vm100
+  local d="$FAKE_STATE/guest/$(fake_enc "$CD0-part1")"
+  mkdir -p "$d/var/lib/tailscale"
+  printf '{"node":"k"}' >"$d/var/lib/tailscale/tailscaled.state"
+  go convert 100 --ctid "$CT" --yes
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  ct_conf | grep -qx 'dev0: /dev/net/tun'
+  [[ $output == *"mapped /dev/net/tun into the container"* ]]
+  [[ $output == *"/dev/net/tun was mapped into the container so Tailscale works unprivileged."* ]]
+  [[ $output == *"Tailscale state was copied: the VM and the container are ONE node."* ]]
+}
+
+@test "convert (R41): Tailscale AND USB devices share devN numbering without colliding" {
+  seed_vm102
+  local d="$FAKE_STATE/guest/$(fake_enc /dev/zvol/rpool/data/vm2lxc-102-rtest01-scsi0-part1)"
+  mkdir -p "$d/var/lib/tailscale"
+  printf '{"node":"k"}' >"$d/var/lib/tailscale/tailscaled.state"
+  go102 "$(usb_fx 'usb0: host=10c4:ea60')" --yes
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  ct_conf | grep -qx 'dev0: /dev/bus/usb/001/005'
+  ct_conf | grep -qx 'dev1: /dev/ttyUSB0'
+  ct_conf | grep -qx 'dev2: /dev/net/tun'
+}
+
+@test "convert (R41): when host /dev/net/tun is absent, nothing is guessed and a loud warning is printed" {
+  seed_vm100
+  local d="$FAKE_STATE/guest/$(fake_enc "$CD0-part1")"
+  mkdir -p "$d/var/lib/tailscale"
+  printf '{"node":"k"}' >"$d/var/lib/tailscale/tailscaled.state"
+  VM2LXC_TEST_NO_TUN=1 go convert 100 --ctid "$CT" --yes
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  must_fail grep -q '^dev[0-9]*:' "$FAKE_STATE/ct/$CT/conf"
+  [[ $output == *"WARNING: /dev/net/tun was NOT present on the host"* ]]
+}
+
+@test "convert (R42): insufficient staging free space refuses BEFORE archiving, rolls back, and restarts the VM" {
+  seed_vm100
+  # guest uses 10 GiB (10485760 KiB); staging has only 2 GiB (2097152 KiB) free -> refuse before tar
+  VM2LXC_TEST_USED_KB=10485760 VM2LXC_TEST_AVAIL_KB=2097152 go convert 100 --ctid "$CT" --yes
+  [ "$status" -eq 77 ] || { echo "status $status: $output"; return 1; }
+  [[ $output == *"not enough free space in"* && $output == *"Nothing was changed"* ]]
+  assert_rolled_back
+  must_fail grep -q '^pct create' "$FAKE_STATE/calls.log"
+  [ ! -e "$VM2LXC_STAGE_ROOT/rtest01" ]
+}
+
+@test "convert (R42): sufficient staging free space passes and logs the space check note" {
+  seed_vm100
+  # guest uses 1 GiB (1048576 KiB); need ~1.1 GiB + 128 MiB (~1.23 GiB); 4 GiB (4194304 KiB) free -> pass
+  VM2LXC_TEST_USED_KB=1048576 VM2LXC_TEST_AVAIL_KB=4194304 go convert 100 --ctid "$CT" --yes
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ $output == *"staging space check"* && $output == *"4G free"* ]]
+}
