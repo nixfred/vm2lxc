@@ -391,6 +391,24 @@ ui_plain_feed() { # <action> <progress file> <rc file>: one line per step, for a
   done
 }
 
+# ui_spawn <cmd> [args...]: run a command with SIGINT, SIGTERM, SIGHUP, SIGPIPE and SIGQUIT at their
+# default dispositions. A background job of a non-interactive shell inherits SIG_IGN for INT and QUIT,
+# and bash cannot un-ignore them (POSIX). The engine is started from such a job (ui_run, so the
+# progress bar can own the terminal) and must be able to arm its own traps (R35). We re-exec through
+# perl or python3 so the child starts with SIG_DFL. PVE ships perl.
+ui_spawn() {
+  (($# >= 1)) || return 1
+  if command -v perl >/dev/null 2>&1; then
+    perl -e 'for my $s (qw(INT TERM HUP PIPE QUIT)) { $SIG{$s} = "DEFAULT" } exec @ARGV or die "exec: $!"' -- "$@"
+    return "$?"
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os,signal,sys;[signal.signal(s,signal.SIG_DFL) for s in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP,signal.SIGPIPE,signal.SIGQUIT)]; os.execvp(sys.argv[1], sys.argv[1:])' "$@"
+    return "$?"
+  fi
+  die "$EXIT_ENV" "perl or python3 is needed so Ctrl-C can reach a run started from the menu"
+}
+
 # ui_run <action> <title> <logfile> -- <vm2lxc args...>: run the SAME binary on the given arguments, its output into
 # the log, a progress bar (or plain lines) while it works. The exit code lands in UI_RUN_RC. While it runs Ctrl-C
 # must not kill the menu: the engine has its own handler that tears the run down, and the menu waits for it (R35).
@@ -401,9 +419,9 @@ ui_run() {
   rcf="$UI_TMP/rc.$UI_RUN_N" # a fresh name per run: nothing needs removing, and the previous run's file cannot be mistaken
   : >"$prog"
   : >"$log"
-  ( # a subshell: the engine is started with the default signal handling, so its own traps work
+  ( # a subshell: ui_spawn resets ignored SIGINT/SIGQUIT so the engine's own traps work (R35)
     set +e
-    VM2LXC_PROGRESS_FILE=$prog "$VM2LXC_SELF" "$@" >"$log" 2>&1 </dev/null
+    VM2LXC_PROGRESS_FILE=$prog ui_spawn "$VM2LXC_SELF" "$@" >"$log" 2>&1 </dev/null
     printf '%s\n' "$?" >"$rcf"
   ) &
   child=$!

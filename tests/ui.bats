@@ -442,3 +442,40 @@ yn() { # <default>
   [ ! -s "$target" ]
   VM2LXC_PROGRESS_FILE=$BATS_TEST_TMPDIR progress_emit mount 1 2 dev-ready # a directory: no error
 }
+
+# --- R35: the engine must be able to catch Ctrl-C when started from the menu --------------------------------
+
+# A background job of a non-interactive shell inherits SIG_IGN for SIGINT, and bash cannot un-ignore it.
+# ui_spawn re-execs so the child starts with SIG_DFL and can arm a trap (R35).
+@test "ui_spawn (R35): a process started from a background job can trap SIGINT" {
+  command -v perl >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1 || skip "perl or python3 is needed"
+  set +m
+  local helper=$BATS_TEST_TMPDIR/sig.sh rc
+  cat >"$helper" <<'EOF'
+#!/usr/bin/env bash
+trap 'echo caught; exit 130' INT
+kill -INT $$
+echo ignored
+exit 1
+EOF
+  chmod +x "$helper"
+
+  rc=0
+  "$helper" >"$BATS_TEST_TMPDIR/bare" 2>&1 &
+  wait $! || rc=$?
+  [ "$rc" -eq 1 ] || { echo "bare exit $rc: $(cat "$BATS_TEST_TMPDIR/bare")"; return 1; }
+  [ "$(cat "$BATS_TEST_TMPDIR/bare")" = ignored ]
+
+  rc=0
+  ui_spawn "$helper" >"$BATS_TEST_TMPDIR/spawn" 2>&1 &
+  wait $! || rc=$?
+  [ "$rc" -eq 130 ] || { echo "spawn exit $rc: $(cat "$BATS_TEST_TMPDIR/spawn")"; return 1; }
+  [ "$(cat "$BATS_TEST_TMPDIR/spawn")" = caught ]
+}
+
+@test "ui_spawn (R35): perl or python3 is required, and the child is the given command" {
+  command -v perl >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1 || skip "perl or python3 is needed"
+  run ui_spawn bash -c 'printf hello; exit 3'
+  [ "$status" -eq 3 ]
+  [ "$output" = hello ]
+}
