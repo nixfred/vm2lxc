@@ -514,6 +514,64 @@ case $name in
         wipe "${VM2LXC_CT_ROOT}/$id"
         echo "CTDESTROYED $id" >>"$S/events.log"
         ;;
+      exec)
+        maybe_fail pct.exec
+        [[ -f $ctd/conf ]] || gone
+        [[ $(cat "$ctd/state") == running ]] || { echo "CT $id is not running" >&2; exit 255; }
+        [[ ${3:-} == -- ]] || { echo "fake pct exec: missing --" >&2; exit 2; }
+        shift 3
+        cmd_str="$*"
+        case $cmd_str in
+          "systemctl is-system-running")
+            if [[ -f $ctd/exec.systemd-state ]]; then cat "$ctd/exec.systemd-state"; else echo running; fi
+            ;;
+          "systemctl --failed --no-legend --plain")
+            if [[ -f $ctd/exec.systemd-failed ]]; then cat "$ctd/exec.systemd-failed"; fi
+            ;;
+          "rc-status -s")
+            if [[ -f $ctd/exec.openrc-status ]]; then cat "$ctd/exec.openrc-status"; else exit 127; fi
+            ;;
+          "ip -br addr show")
+            if [[ -f $ctd/exec.ip-addr ]]; then cat "$ctd/exec.ip-addr"; else
+              printf 'lo               UNKNOWN        127.0.0.1/8 ::1/128\neth0@if2         UP             10.0.0.228/24\n'
+            fi
+            ;;
+          "ip route show default")
+            if [[ -f $ctd/exec.ip-route ]]; then cat "$ctd/exec.ip-route"; else
+              echo "default via 10.0.0.1 dev eth0 proto dhcp"
+            fi
+            ;;
+          "df -hP")
+            if [[ -f $ctd/exec.df ]]; then
+              cat "$ctd/exec.df"
+            else
+              printf 'Filesystem      Size  Used Avail Use%% Mounted on\n/dev/pve/subvol  32G  1.2G   30G   4%% /\n'
+              while read -r key val; do
+                [[ $key == mp[0-9]*: ]] || continue
+                mp=${val##*mp=}
+                mp=${mp%%,*}
+                printf '/dev/pve/mpvol  200G  1.0G  199G   1%% %s\n' "$mp"
+              done <"$ctd/conf"
+            fi
+            ;;
+          "ss -tuln")
+            if [[ -f $ctd/exec.ss-ports ]]; then cat "$ctd/exec.ss-ports"; else
+              printf 'Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port\ntcp   LISTEN 0      128    0.0.0.0:22         0.0.0.0:*\n'
+            fi
+            ;;
+          "test -c /dev/net/tun")
+            if [[ -f $ctd/exec.no-tun ]]; then exit 1; fi
+            exit 0
+            ;;
+          "tailscale status --json")
+            if [[ -f $ctd/exec.tailscale ]]; then cat "$ctd/exec.tailscale"; else echo '{"BackendState":"Running"}'; fi
+            ;;
+          *)
+            echo "fake pct exec: command not allowed: $cmd_str" >&2
+            exit 2
+            ;;
+        esac
+        ;;
       *) exit 2 ;;
     esac
     ;;

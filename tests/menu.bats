@@ -508,8 +508,8 @@ start_menu_mid_run() {
 
 @test "plain (--no-tui): the same flow through numbered prompts; the first Enter is the plan; a conversion works end to end" {
   seed_vm100
-  # main: 4 = Convert, VM list: 2 = VM 100 (ranked after 101), Enter = the plan, Enter, Enter = Continue, Enter, 7 = Quit
-  go menu --no-tui <<<$'4\n2\n\n\n\n\n7'
+  # main: 4 = Convert, VM list: 2 = VM 100 (ranked after 101), Enter = the plan, Enter, Enter = Continue, Enter, 9 = Quit
+  go menu --no-tui <<<$'4\n2\n\n\n\n\n9'
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ $output == *"The exact command Continue runs:  vm2lxc convert 100 --ctid 9100 --hostname web-green --memory 4096 --cores 4 --yes"* ]]
   [[ $output == *"Nothing was executed. Re-run with --yes"* ]] # the plan, shown first

@@ -298,7 +298,7 @@ hc_qm() { # qm status|start <vmid>  |  shutdown <vmid> --timeout N  |  set <vmid
   esac
 }
 
-hc_pct() { # pct status|config|mount|unmount|start|stop <ct>  |  shutdown <ct> --timeout N  |  destroy <ct> --purge  |  create ...
+hc_pct() { # pct status|config|mount|unmount|start|stop <ct>  |  shutdown <ct> --timeout N  |  destroy <ct> --purge  |  create ...  |  exec <ct> -- <pinned read-only probe>
   local sub=${1:-} id=${2:-}
   [[ $id =~ $RE_CTID && $id == "${CT_ID:-x}" ]] || {
     refuse "pct: '$id' is not the container of this run"
@@ -309,8 +309,31 @@ hc_pct() { # pct status|config|mount|unmount|start|stop <ct>  |  shutdown <ct> -
     shutdown) [[ $# -eq 4 && $3 == --timeout && $4 =~ ^[0-9]{1,3}$ ]] || refuse "pct shutdown: only '--timeout N'" ;;
     destroy) [[ $# -eq 3 && $3 == --purge ]] || refuse "pct destroy: only '--purge'" ;;
     create) hc_pct_create "$@" ;;
+    exec) hc_pct_exec "$@" ;;
     *) refuse "pct $sub: not on the allowlist" ;;
   esac
+}
+
+# Rail R43: read-only verification probes inside OUR converted container. Exact argc + argv match, zero user args.
+hc_pct_exec() {
+  shift 2 # 'exec' and already-validated CT_ID
+  [[ ${1:-} == -- ]] || {
+    refuse "pct exec: must use '--' separator"
+    return
+  }
+  shift
+  if [[ $# -eq 2 && $1 == systemctl && $2 == is-system-running ]] ||
+    [[ $# -eq 4 && $1 == systemctl && $2 == --failed && $3 == --no-legend && $4 == --plain ]] ||
+    [[ $# -eq 2 && $1 == rc-status && $2 == -s ]] ||
+    [[ $# -eq 4 && $1 == ip && $2 == -br && $3 == addr && $4 == show ]] ||
+    [[ $# -eq 4 && $1 == ip && $2 == route && $3 == show && $4 == default ]] ||
+    [[ $# -eq 2 && $1 == df && $2 == -hP ]] ||
+    [[ $# -eq 2 && $1 == ss && $2 == -tuln ]] ||
+    [[ $# -eq 3 && $1 == test && $2 == -c && $3 == /dev/net/tun ]] ||
+    [[ $# -eq 3 && $1 == tailscale && $2 == status && $3 == --json ]]; then
+    return 0
+  fi
+  refuse "pct exec: command '$*' is not on the read-only verification allowlist (R43)"
 }
 
 # pct create <ct> <staged rootfs tarball> <option> <value> ...: every option from a fixed set, every value
@@ -538,7 +561,7 @@ zfs_exists() {
 }
 
 # --- journal ---------------------------------------------------------------------------------
-JOURNAL="" J_SEQ=0 LAST_SEQ=0 RUN_ID="" RUN_VMID=""
+JOURNAL="" J_SEQ=0 LAST_SEQ=0 RUN_ID="" RUN_VMID="" RUN_EPOCH=""
 JL_N=0 JL_CLOSED=0
 STEP_FOREIGN=0 # set by a handler that refused because the object ALREADY existed (R9)
 JL_KIND=() JL_ARGS=() JL_STATE=()
@@ -620,11 +643,12 @@ journal_load() {
   [[ -r $f ]] || return 1
   JL_N=0 JL_CLOSED=0 JL_COMMITTED=0 JL_CT=""
   JL_KIND=() JL_ARGS=() JL_STATE=()
-  RUN_ID=$1 RUN_VMID="" JOURNAL=$f
+  RUN_ID=$1 RUN_VMID="" RUN_EPOCH="" JOURNAL=$f
   while IFS=$'\t' read -r a b c rest; do
     case $a in
       RUN)
         if [[ $c =~ ^[0-9]+$ ]]; then RUN_VMID=$c; else bad=$((bad + 1)); fi
+        if [[ $rest =~ ^[0-9]+$ ]]; then RUN_EPOCH=$rest; fi
         ;;
       STEP)
         if [[ $b =~ ^[0-9]{1,6}$ && $c =~ ^[a-z][a-z-]*$ ]]; then
@@ -1124,6 +1148,28 @@ ct_is_ours() {
   local cfg
   cfg=$(host_cmd pct config "$1") || return $?
   grep -qE "^tags: (.*[;, ])?vm2lxc-${RUN_ID}([;, ].*)?\$" <<<"$cfg"
+}
+
+# ct_config <ctid>: read this run's container config through host_cmd (read-only)
+ct_config() {
+  host_cmd pct config "$1"
+}
+
+# ct_probe <ctid> <probe-key>: run one pinned read-only diagnostic inside THIS run's running container (R43)
+ct_probe() {
+  local ct=$1 key=$2
+  case $key in
+    systemd-state) host_cmd pct exec "$ct" -- systemctl is-system-running ;;
+    systemd-failed) host_cmd pct exec "$ct" -- systemctl --failed --no-legend --plain ;;
+    openrc-status) host_cmd pct exec "$ct" -- rc-status -s ;;
+    ip-addr) host_cmd pct exec "$ct" -- ip -br addr show ;;
+    ip-route) host_cmd pct exec "$ct" -- ip route show default ;;
+    df) host_cmd pct exec "$ct" -- df -hP ;;
+    ss-ports) host_cmd pct exec "$ct" -- ss -tuln ;;
+    tun-dev) host_cmd pct exec "$ct" -- test -c /dev/net/tun ;;
+    tailscale) host_cmd pct exec "$ct" -- tailscale status --json ;;
+    *) refuse "ct_probe: unknown probe '$key'" ;;
+  esac
 }
 
 act_do_vm_stop() { # <vmid> <was-running 0|1> <ctid>: stop-and-copy (D2): the snapshot is then consistent

@@ -144,6 +144,14 @@ cmd_scan() {
   local vmid name state verdict ram saved_txt disk why color _rank _saved n=0 line
   INSPECT_OVERLAY_ON=1 # R40: look inside the disks too
   scan_collect "$@"
+  if ((OPT_JSON)); then
+    scan_render_json
+    if ((INSPECT_BROKEN)); then
+      printf 'vm2lxc: a teardown was INCOMPLETE: run "vm2lxc cleanup --yes". Nothing was lost.\n' >&2
+      return "$EXIT_REFUSED"
+    fi
+    return 0
+  fi
 
   printf '%svm2lxc scan%s\n' "$C_BLD" "$C_RST"
   printf '  node %s | PVE %s | %s\n\n' "$PVE_NODE_NAME" "${PVE_VERSION:-unknown}" "$(pve_mode_label)"
@@ -195,4 +203,51 @@ cmd_scan() {
     printf '\nvm2lxc: a teardown was INCOMPLETE (see above): run "vm2lxc cleanup --yes". Nothing was lost.\n' >&2
     return "$EXIT_REFUSED"
   fi
+}
+
+scan_render_json() {
+  local fx_bool=false broken_bool=false vms_j not_j _rank _saved vmid name state verdict ram saved_txt disk why n=0
+  pve_fixture_mode && fx_bool=true
+  ((INSPECT_BROKEN)) && broken_bool=true
+  if ((${#SCAN_ROWS[@]} == 0)); then
+    vms_j="[]"
+  else
+    vms_j=$(
+      while IFS=$'\t' read -r _rank _saved vmid name state verdict ram saved_txt disk why; do
+        n=$((n + 1))
+        jq -n --argjson rank "$n" --argjson vmid "$vmid" --arg name "$name" --arg state "$state" \
+          --arg verdict "${verdict,,}" --arg ram "$ram" --argjson saved_mb "${_saved:-0}" \
+          --arg disk "$disk" --arg why "$why" \
+          '{rank:$rank, vmid:$vmid, name:$name, state:$state, verdict:$verdict, ram:$ram, saved_mb:$saved_mb, disk:$disk, why:$why}'
+      done < <(scan_sorted_rows) | jq -s '.'
+    )
+  fi
+  if ((${#SCAN_NOT_INSPECTED[@]} == 0)); then
+    not_j="[]"
+  else
+    not_j=$(printf '%s\n' "${SCAN_NOT_INSPECTED[@]}" | jq -R 'select(length > 0)' | jq -s '.')
+  fi
+  jq -n \
+    --arg version "$VM2LXC_VERSION" \
+    --arg node "$PVE_NODE_NAME" \
+    --arg pve_version "${PVE_VERSION:-}" \
+    --argjson fixture_mode "$fx_bool" \
+    --argjson total "${#SCAN_ROWS[@]}" \
+    --argjson green "$SCAN_GREEN" --argjson yellow "$SCAN_YELLOW" --argjson red "$SCAN_RED" \
+    --argjson unreadable "$SCAN_UNREADABLE" --argjson ram_saved_mb "$SCAN_SAVED_MB" \
+    --argjson inspected_count "$SCAN_INSPECTED" --argjson not_inspected "$not_j" \
+    --argjson incomplete_teardown "$broken_bool" --argjson vms "$vms_j" \
+    '{
+      version: $version,
+      command: "scan",
+      node: $node,
+      pve_version: (if $pve_version == "" then null else $pve_version end),
+      fixture_mode: $fixture_mode,
+      counts: {total: $total, green: $green, yellow: $yellow, red: $red, unreadable: $unreadable},
+      ram_saved_mb: $ram_saved_mb,
+      inspected_count: $inspected_count,
+      not_inspected: $not_inspected,
+      incomplete_teardown: $incomplete_teardown,
+      vms: $vms
+    }'
 }

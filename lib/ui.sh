@@ -29,7 +29,7 @@ ANSWER_KEYS=" action vm ct ctid hostname memory cores size privileged start cont
 # answer_valid <key> <value>: the same rules the command line applies to the same things.
 answer_valid() {
   case $1 in
-    action) [[ $2 =~ ^(scan|preflight|inspect|convert|undo|cleanup)$ ]] ;;
+    action) [[ $2 =~ ^(scan|preflight|inspect|convert|verify|status|undo|cleanup)$ ]] ;;
     vm) vmid_valid "$2" ;;
     ct | ctid) [[ $2 =~ $RE_CTID ]] ;;
     hostname) [[ $2 =~ $RE_CT_NAME ]] ;;

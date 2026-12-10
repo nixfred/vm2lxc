@@ -29,7 +29,11 @@ cmd_preflight() {
   verdict_compute
   sizing_collect "$vmid"
   sizing_judge "$(qmc_memory_mb)" "$(qmc_cores)"
-  preflight_render
+  if ((OPT_JSON)); then
+    preflight_render_json
+  else
+    preflight_render
+  fi
   exit "$(verdict_exit_code)"
 }
 
@@ -164,4 +168,121 @@ preflight_render() {
   else
     printf '\nNothing was changed: no disk was looked at, only the VM config was read.\n'
   fi
+}
+
+preflight_render_json() {
+  local name i findings_j disks_j nics_j ran_j pend_j fx_bool=false insp_bool=false
+  local total_mb="" sz_saved
+  name=$(qmc_get name "(unnamed)")
+  pve_fixture_mode && fx_bool=true
+  ((PREFLIGHT_INSPECTED)) && insp_bool=true
+  total_mb=$(disks_total_mb 2>/dev/null) || total_mb=""
+  sz_saved=$(sizing_saved_mb)
+
+  findings_j=$(
+    for i in "${!F_LEVEL[@]}"; do
+      jq -n --arg level "${F_LEVEL[$i]}" --arg id "${F_ID[$i]}" --arg kind "${F_KIND[$i]}" --arg msg "${F_MSG[$i]}" \
+        '{level:$level, id:$id, kind:$kind, message:$msg}'
+    done | jq -s '.'
+  )
+  disks_j=$(
+    for i in "${!D_KEY[@]}"; do
+      local st="${D_STORAGE[$i]}" stype="" boot_b=false
+      [[ -n $st ]] && stype="${ST_TYPE[$st]:-unknown}"
+      [[ ${D_KEY[$i]} == "$BOOT_KEY" ]] && boot_b=true
+      jq -n --arg key "${D_KEY[$i]}" --arg kind "${D_KIND[$i]}" --arg storage "$st" --arg stype "$stype" \
+        --arg vol "${D_VOL[$i]}" --arg size_mb "${D_SIZE_MB[$i]}" --arg target "${D_TARGET[$i]}" --argjson boot "$boot_b" \
+        '{key:$key, kind:$kind, storage:(if $storage == "" then null else $storage end),
+          storage_type:(if $stype == "" then null else $stype end),
+          volume:(if $vol == "" then null else $vol end),
+          size_mb:(if $size_mb == "" then null else ($size_mb | tonumber) end),
+          target:$target, boot:$boot}'
+    done | jq -s '.'
+  )
+  nics_j=$(
+    for i in "${!N_KEY[@]}"; do
+      jq -n --arg key "${N_KEY[$i]}" --arg model "${N_MODEL[$i]}" --arg mac "${N_MAC[$i]}" \
+        --arg bridge "${N_BRIDGE[$i]}" --arg vlan "${N_TAG[$i]}" \
+        '{key:$key, model:(if $model == "" then null else $model end),
+          mac:(if $mac == "" then null else $mac end),
+          bridge:(if $bridge == "" then null else $bridge end),
+          vlan:(if $vlan == "" then null else ($vlan | tonumber) end)}'
+    done | jq -s '.'
+  )
+  ran_j=$(printf '%s\n' "${GUEST_RAN[@]}" | jq -R 'select(length > 0)' | jq -s '.')
+  pend_j=$(printf '%s\n' "${GUEST_PENDING[@]}" | jq -R 'select(length > 0)' | jq -s '.')
+
+  jq -n \
+    --arg version "$VM2LXC_VERSION" \
+    --arg node "$PVE_NODE_NAME" \
+    --arg pve_version "${PVE_VERSION:-}" \
+    --argjson fixture_mode "$fx_bool" \
+    --argjson vmid "$VMID" \
+    --arg name "$name" \
+    --arg verdict "$VERDICT" \
+    --argjson inspected "$insp_bool" \
+    --arg pending_reason "$( ((N_PENDING > 0)) && printf '%s' "$GUEST_PENDING_WHY" )" \
+    --argjson n_red "$N_RED" --argjson n_yellow "$N_YELLOW" --argjson n_info "$N_INFO" --argjson n_pending "$N_PENDING" \
+    --argjson findings "$findings_j" \
+    --argjson disks "$disks_j" \
+    --arg total_mb "$total_mb" \
+    --argjson nics "$nics_j" \
+    --arg sz_tf "${SZ[tf]:-}" --arg sz_span "${SZ[span_min]:-}" --arg sz_dens "${SZ[density]:-}" \
+    --arg sz_conf "${SZ[confidence]:-unavailable}" --arg sz_mode "${SZ[mode]:-keep}" \
+    --arg sz_near "${SZ[near_max]:-0}" --arg sz_mp95 "${SZ[mem_p95]:-}" --arg sz_mmax "${SZ[mem_max]:-}" \
+    --arg sz_mcur "${SZ[cur_mem]:-}" --arg sz_mlean "${SZ[mem_lean]:-}" --arg sz_mrec "${SZ[mem_rec]:-}" \
+    --argjson sz_saved "$sz_saved" \
+    --arg sz_cp95 "${SZ[cpu_p95]:-}" --arg sz_cmax "${SZ[cpu_max]:-}" --arg sz_ccur "${SZ[cur_cores]:-}" \
+    --arg sz_clean "${SZ[cpu_lean]:-}" --arg sz_crec "${SZ[cpu_rec]:-}" --arg sz_note "${SZ[note]% }" \
+    --arg g_id "${GUEST_OS_ID:-}" --arg g_pretty "${GUEST_OS_PRETTY:-}" --arg g_ostype "${GUEST_OSTYPE:-unmanaged}" \
+    --argjson g_ts "$( ((GUEST_HAS_TAILSCALE)) && echo true || echo false )" \
+    --argjson g_ci "$( ((GUEST_HAS_CLOUDINIT)) && echo true || echo false )" \
+    --argjson g_ran "$ran_j" --argjson g_pend "$pend_j" \
+    'def numornull: if . == "" or . == "-" then null else tonumber end;
+     {
+       version: $version,
+       command: "preflight",
+       node: $node,
+       pve_version: (if $pve_version == "" then null else $pve_version end),
+       fixture_mode: $fixture_mode,
+       vmid: $vmid,
+       name: $name,
+       verdict: $verdict,
+       inspected: $inspected,
+       pending_reason: (if $pending_reason == "" then null else $pending_reason end),
+       counts: {red: $n_red, yellow: $n_yellow, info: $n_info, pending: $n_pending},
+       findings: $findings,
+       disks: $disks,
+       allocated_disk_mb: ($total_mb | numornull),
+       nics: $nics,
+       sizing: {
+         timeframe: (if $sz_tf == "" then null else $sz_tf end),
+         span_min: ($sz_span | numornull),
+         density_pct: ($sz_dens | numornull),
+         confidence: $sz_conf,
+         mode: $sz_mode,
+         near_max: ($sz_near == "1"),
+         mem_p95_mb: ($sz_mp95 | numornull),
+         mem_max_mb: ($sz_mmax | numornull),
+         mem_current_mb: ($sz_mcur | numornull),
+         mem_lean_mb: ($sz_mlean | numornull),
+         mem_recommended_mb: ($sz_mrec | numornull),
+         mem_saved_mb: $sz_saved,
+         cpu_p95_c100: ($sz_cp95 | numornull),
+         cpu_max_c100: ($sz_cmax | numornull),
+         cpu_current: ($sz_ccur | numornull),
+         cpu_lean: ($sz_clean | numornull),
+         cpu_recommended: ($sz_crec | numornull),
+         note: (if $sz_note == "" then null else $sz_note end)
+       },
+       guest: {
+         os_id: (if $g_id == "" then null else $g_id end),
+         os_pretty: (if $g_pretty == "" then null else $g_pretty end),
+         ostype: $g_ostype,
+         has_tailscale: $g_ts,
+         has_cloudinit: $g_ci,
+         ran: $g_ran,
+         pending: $g_pend
+       }
+     }'
 }

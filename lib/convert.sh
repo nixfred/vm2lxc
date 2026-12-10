@@ -661,6 +661,7 @@ conv_summary() {
     printf '  USB NOT carried over (the container cannot use these devices until you add them, for example "pct set %s --dev0 /dev/bus/usb/BBB/DDD"):\n' "$CONV_CTID"
     for l in "${CONV_USB_LOST[@]}"; do printf '    - %s\n' "$l"; done
   fi
+  printf '  To verify:   vm2lxc verify %s   (read-only health, dual-run and mount audit)\n' "$CONV_CTID"
   printf '  To go back:  vm2lxc undo %s --yes   (destroys the container, starts the VM again)\n' "$CONV_CTID"
   printf '  NEVER start VM %s while container %s runs: they share one MAC address.\n' "$vmid" "$CONV_CTID"
   if ((GUEST_HAS_TAILSCALE)); then

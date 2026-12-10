@@ -35,6 +35,9 @@ OPT_HOSTNAME=""
 OPT_SIZE=""        # convert: RRD sizing preset (keep|recommended|lean; D8)
 OPT_PRIVILEGED=0  # convert: opt in to a privileged container (D5)
 OPT_START=0       # convert: start the container when done (the cutover)
+OPT_JSON=0        # preflight/scan/status/verify: emit machine-readable JSON
+OPT_SOAK_DAYS=7   # status: soak window in days before noting VM is ready to retire (D10)
+OPT_SOAK_SET=0
 POSITIONAL=()
 
 # sanitize_text <text>: neutralise everything a terminal would act on; the result is in REPLY (no
@@ -112,6 +115,10 @@ Commands:
   convert <vmid>     show the plan to turn the VM into a NEW container; with --yes, do it:
                      stop the VM (stop-and-copy), snapshot, copy, create the container (stopped
                      unless --start). The VM and its disks are kept, never deleted
+  verify <ct>        read-only post-conversion audit (D12): check ownership tag, dual-run safety,
+                     VM autostart, MAC/mount parity, and (when running) init, network, mounts, TUN
+  status             read-only dashboard of committed conversions, soak progress (D10), unfinished
+                     runs needing cleanup, and run-lock state
   undo <ct>          reverse a conversion: destroy the container and start the VM again
                      (shows what it will do; --yes to do it)
 
@@ -124,6 +131,8 @@ Options:
   --cores N          convert: container cores (default: the VM's, or from --size)
   --size MODE        convert: RRD sizing preset: keep (default), recommended, or lean (D8; under 24h keeps VM size)
   --hostname NAME    convert: container hostname (default: the VM's name)
+  --json             preflight, scan, status, verify: emit machine-readable JSON on stdout
+  --soak-days N      status: soak window in days (default: 7; D10)
   --answers FILE     menu only: take every answer from FILE (key=value lines: action, vm, ct, ctid,
                      hostname, memory, cores, size, privileged, start, continue) and ask nothing. It
                      executes only with continue=yes in the file AND --yes on the command line
@@ -135,7 +144,7 @@ Options:
   -h, --help         this text
   --version          print the version
 
-Exit codes: 0 green, 10 yellow, 20 red (preflight only); 64 bad usage;
+Exit codes: 0 green/pass, 10 yellow/warn, 20 red/fail (preflight and verify); 64 bad usage;
 65 the VM's disks cannot be planned; 66 VM not found; 69 environment problem (not root, not PVE, missing tool);
 77 a safety rail refused an action (or a RED verdict stopped convert).
 

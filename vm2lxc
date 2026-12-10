@@ -41,6 +41,8 @@ source "$VM2LXC_LIBDIR/hostexec.sh"
 source "$VM2LXC_LIBDIR/inspect.sh"
 # shellcheck source=lib/convert.sh
 source "$VM2LXC_LIBDIR/convert.sh"
+# shellcheck source=lib/verify.sh
+source "$VM2LXC_LIBDIR/verify.sh"
 # shellcheck source=lib/ui.sh
 source "$VM2LXC_LIBDIR/ui.sh"
 # shellcheck source=lib/menu.sh
@@ -86,6 +88,17 @@ parse_args() {
       --size=*) OPT_SIZE=${1#*=} ;;
       --privileged) OPT_PRIVILEGED=1 ;;
       --start) OPT_START=1 ;;
+      --json) OPT_JSON=1 ;;
+      --soak-days)
+        (($# >= 2)) || die "$EXIT_USAGE" "--soak-days needs a number of days"
+        OPT_SOAK_DAYS=$2
+        OPT_SOAK_SET=1
+        shift
+        ;;
+      --soak-days=*)
+        OPT_SOAK_DAYS=${1#*=}
+        OPT_SOAK_SET=1
+        ;;
       -h | --help) OPT_HELP=1 ;;
       --version) OPT_VERSION=1 ;;
       --)
@@ -125,11 +138,23 @@ main() {
   if [[ -n $OPT_ANSWERS && $cmd != menu ]]; then
     die "$EXIT_USAGE" "--answers only works with 'vm2lxc menu' (the other commands take their settings as flags)"
   fi
+  if ((OPT_JSON)); then
+    case $cmd in
+      preflight | scan | status | verify) ;;
+      *) die "$EXIT_USAGE" "--json only works with preflight, scan, status and verify" ;;
+    esac
+  fi
+  if ((OPT_SOAK_SET)); then
+    [[ $cmd == status ]] || die "$EXIT_USAGE" "--soak-days only works with 'vm2lxc status'"
+    [[ $OPT_SOAK_DAYS =~ ^[0-9]{1,4}$ ]] || die "$EXIT_USAGE" "--soak-days must be a whole number of days (0-9999)"
+  fi
   case $cmd in
     menu) cmd_menu "${POSITIONAL[@]:1}" ;;
     preflight) cmd_preflight "${POSITIONAL[@]:1}" ;;
     scan) cmd_scan "${POSITIONAL[@]:1}" ;;
     convert) cmd_convert "${POSITIONAL[@]:1}" ;;
+    verify) cmd_verify "${POSITIONAL[@]:1}" ;;
+    status) cmd_status "${POSITIONAL[@]:1}" ;;
     undo) cmd_undo "${POSITIONAL[@]:1}" ;;
     inspect) cmd_inspect "${POSITIONAL[@]:1}" ;;
     cleanup) cmd_cleanup "${POSITIONAL[@]:1}" ;;

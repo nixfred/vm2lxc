@@ -67,7 +67,7 @@ menu_result_summary() {
         printf '\nWHAT TO DO NEXT\n'
         printf '  1. Look at it:        pct config %s\n' "$ct"
         if ((!started)); then printf '  2. Cut over (start):  pct start %s\n' "$ct"; fi
-        printf '  3. Check it came up:  pct exec %s -- ip -br a      (or: pct enter %s)\n' "$ct" "$ct"
+        printf '  3. Check it came up:  %s verify %s   (or: pct exec %s -- ip -br a)\n' "$self" "$ct" "$ct"
         printf '  4. Changed your mind: main menu > Undo > container %s\n' "$ct"
         printf '                        (destroys the container, starts VM %s again)\n' "$subject"
         printf '\nIMPORTANT\n'
@@ -179,8 +179,9 @@ menu_pick_vm() {
   ui_menu "$1" "$2" "$def" "${items[@]}"
 }
 
-# menu_pick_ct: the conversions that can still be undone. REPLY = the container id.
+# menu_pick_ct [title] [prompt]: the conversions that can still be verified or undone. REPLY = the container id.
 menu_pick_ct() {
+  local title=${1:-"Undo: which container?"} prompt=${2:-"Undo destroys the container and starts its VM again."}
   local r first=""
   local -a items=()
   while IFS= read -r r; do
@@ -193,7 +194,7 @@ menu_pick_ct() {
     ui_msg "Nothing to undo" "No finished conversion is waiting: there is no container made by vm2lxc that undo could remove."
     return 1
   fi
-  ui_menu "Undo: which container?" "Undo destroys the container and starts its VM again." "$first" "${items[@]}"
+  ui_menu "$title" "$prompt" "$first" "${items[@]}"
 }
 
 # --- the review hubs: ONE screen with the plan, the settings, Continue, Back and Quit -------------------------------
@@ -495,6 +496,26 @@ menu_do_cleanup() {
   return 0
 }
 
+menu_do_status() {
+  menu_plan status
+  ui_text "Status: active conversions and soak" "$UI_TMP/plan.txt"
+  return 0
+}
+
+menu_do_verify() {
+  local rc=0 ct
+  menu_pick_ct "Verify: which container?" "Read-only post-conversion audit: dual-run check, MAC/mounts, init and network." || rc=$?
+  case $rc in
+    0) ;;
+    2) return 2 ;;
+    *) return 1 ;;
+  esac
+  ct=$REPLY
+  menu_plan verify "$ct"
+  ui_text "Verify: container $ct" "$UI_TMP/plan.txt"
+  return 0
+}
+
 menu_main() {
   local rc
   while :; do
@@ -506,6 +527,8 @@ menu_main() {
       convert "Convert a VM into a container" \
       undo "Undo a conversion: the container goes, the VM comes back" \
       cleanup "Clean up what a crashed run left behind" \
+      verify "Verify a converted container (read-only health & dual-run check)" \
+      status "Status: active conversions, soak window and unfinished runs" \
       quit "Quit" || rc=$?
     if ((rc != 0)); then return 0; fi
     case $REPLY in
@@ -515,6 +538,8 @@ menu_main() {
       convert) menu_do_convert || true ;;
       undo) menu_do_undo || true ;;
       cleanup) menu_do_cleanup || true ;;
+      verify) menu_do_verify || true ;;
+      status) menu_do_status || true ;;
       quit) return 0 ;;
     esac
     if ((UI_QUIT)); then return 0; fi
@@ -528,12 +553,13 @@ menu_main() {
 menu_answers() {
   local action=${ANSWERS[action]:-} k allowed=""
   local -a args=()
-  [[ -n $action ]] || die "$EXIT_USAGE" "--answers: 'action' is required (scan, preflight, inspect, convert, undo or cleanup)"
+  [[ -n $action ]] || die "$EXIT_USAGE" "--answers: 'action' is required (scan, preflight, inspect, convert, verify, status, undo or cleanup)"
   case $action in
-    scan) allowed=" action " ;;
+    scan | status) allowed=" action " ;;
     preflight) allowed=" action vm " ;;
     inspect) allowed=" action vm continue " ;;
     convert) allowed=" action vm ctid hostname memory cores size privileged start continue " ;;
+    verify) allowed=" action ct " ;;
     undo) allowed=" action ct continue " ;;
     cleanup) allowed=" action continue " ;;
   esac
@@ -541,14 +567,14 @@ menu_answers() {
     [[ $allowed == *" $k "* ]] || die "$EXIT_USAGE" "--answers: '$k' does not apply to action '$action'"
   done
   case $action in
-    scan) args=(scan) ;;
+    scan | status) args=("$action") ;;
     preflight | inspect | convert)
       [[ -n ${ANSWERS[vm]:-} ]] || die "$EXIT_USAGE" "--answers: action '$action' needs 'vm'"
       args=("$action" "${ANSWERS[vm]}")
       ;;
-    undo)
-      [[ -n ${ANSWERS[ct]:-} ]] || die "$EXIT_USAGE" "--answers: action 'undo' needs 'ct'"
-      args=(undo "${ANSWERS[ct]}")
+    verify | undo)
+      [[ -n ${ANSWERS[ct]:-} ]] || die "$EXIT_USAGE" "--answers: action '$action' needs 'ct'"
+      args=("$action" "${ANSWERS[ct]}")
       ;;
     cleanup) args=(cleanup) ;;
   esac
@@ -570,7 +596,7 @@ menu_answers() {
   menu_plan "${args[@]}"
   cat -- "$UI_TMP/plan.txt"
   case $action in
-    scan | preflight) return "$MENU_RC" ;; # its own exit code (a preflight verdict)
+    scan | preflight | status | verify) return "$MENU_RC" ;; # read-only commands return their own exit code
   esac
   if ((MENU_RC != 0)); then return "$MENU_RC"; fi # a refused plan stays refused
   if ((OPT_YES)) && ((!OPT_DRY_RUN)) && [[ ${ANSWERS[continue]:-no} == yes ]]; then
