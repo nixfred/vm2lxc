@@ -183,6 +183,17 @@ inspect_overlay() {
     INSPECT_OVERLAY_WHY="another vm2lxc run holds the lock"
     return 1
   fi
+  # R20: re-read the VM config after acquiring the run lock so a lock or disk move that started in
+  # between is caught before any snapshot is taken.
+  vm_context_load "$vmid" || {
+    INSPECT_OVERLAY_WHY="VM $vmid can no longer be read"
+    return 1
+  }
+  lock=$(qmc_get lock)
+  if [[ -n $lock ]]; then
+    INSPECT_OVERLAY_WHY="the VM is locked (lock: $lock): another operation is working on it, so its disks are not snapshotted now"
+    return 1
+  fi
   INSPECT_RUN_N=$((INSPECT_RUN_N + 1))
   # Test seam: with VM2LXC_RUN_ID=rtest01 the n-th look inside uses rtest01, rtest02, ... so a fake host can be seeded
   # for each. Without it (always, in real use) every run gets a fresh random id.
@@ -231,7 +242,9 @@ inspect_overlay() {
   local -a g_level=("${F_LEVEL[@]}") g_id=("${F_ID[@]}") g_kind=("${F_KIND[@]}") g_msg=("${F_MSG[@]}")
   findings_reset
   for i in "${!s_level[@]}"; do finding "${s_level[$i]}" "${s_id[$i]}" "${s_kind[$i]}" "${s_msg[$i]}"; done
-  for i in "${!g_level[@]}"; do finding "${g_level[$i]}" "${g_id[$i]}" "${g_kind[$i]}" "${g_msg[$i]}"; done
+  if ((${#GUEST_RAN[@]} > 0)); then
+    for i in "${!g_level[@]}"; do finding "${g_level[$i]}" "${g_id[$i]}" "${g_kind[$i]}" "${g_msg[$i]}"; done
+  fi
   verdict_compute
   inspect_overlay_teardown "$run" || true
   if ((${#GUEST_RAN[@]} == 0)); then

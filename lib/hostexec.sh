@@ -115,7 +115,7 @@ RE_OSTYPE='^(unmanaged|debian|ubuntu|devuan|alpine|archlinux|fedora|centos|opens
 # veth has no permanent MAC, so systemd-networkd calls the link "unmanaged" and never brings it up (found on a
 # real Debian 12 cloud image). Remove exactly that shape: the interface key (eth0:) then matches by name.
 # `match:` is only deleted together with a `macaddress:` line directly under it; nothing else is touched.
-SED_NETPLAN_EXPR='/^[[:space:]]*match:[[:space:]]*$/{N;/\n[[:space:]]*macaddress:[[:space:]]*"?[0-9A-Fa-f:]+"?[[:space:]]*$/d};/^[[:space:]]*set-name:[[:space:]]*"?[A-Za-z0-9_.-]+"?[[:space:]]*$/d'
+SED_NETPLAN_EXPR='/^[[:space:]]*match:[[:space:]]*$/{N;/\n[[:space:]]*macaddress:[[:space:]]*['"'"'"]?[0-9A-Fa-f:]+['"'"'"]?[[:space:]]*$/d};/^[[:space:]]*set-name:[[:space:]]*['"'"'"]?[A-Za-z0-9_.-]+['"'"'"]?[[:space:]]*$/d'
 
 # The one fstab edit: comment out the lines that name the VM's disks. Everything else is untouched.
 SED_FSTAB_EXPR='/^[[:space:]]*(#|$)/!{/^[[:space:]]*(UUID=|LABEL=|PARTUUID=|PARTLABEL=|\/dev\/)/s/^/#vm2lxc# /}'
@@ -501,6 +501,15 @@ host_cmd() {
       "tar "* | "pct create" | "lxc-usernsexec "* | "pct start" | "pct destroy" | "pct stop")
         local long=${VM2LXC_LONG_TIMEOUT:-7200}
         [[ $long =~ ^[0-9]+$ ]] && ((long > limit && long <= 86400)) && limit=$long
+        ;;
+      "qm shutdown" | "pct shutdown")
+        # keep the outer command timeout above --timeout N so a slow graceful shutdown is not cut short
+        if [[ ${3:-} == --timeout && ${4:-} =~ ^[0-9]{1,3}$ ]]; then
+          local want=$((10#${4} + 30)) long=${VM2LXC_LONG_TIMEOUT:-7200}
+          [[ $long =~ ^[0-9]+$ && $long -le 86400 ]] || long=7200
+          ((want > long)) && want=$long
+          ((want > limit)) && limit=$want
+        fi
         ;;
     esac
     LVM_SUPPRESS_FD_WARNINGS=1 exec timeout --foreground --kill-after=5 "$limit" "$bin" "$@"
@@ -1251,23 +1260,24 @@ act_do_ct_fixup() { # <ctid> <priv> <idmap base>
       return 1
     fi
   fi
-  # netplan files written by cloud-init: see SED_NETPLAN_EXPR. Each file is backed up first.
+  # netplan files written by cloud-init: see SED_NETPLAN_EXPR. Only files with a macaddress match are touched; backed up first.
   if gfs_is_dir "$root" /etc/netplan; then
     local f
     while IFS= read -r f; do
       [[ $f =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || continue
       gfs_resolve "$root" "/etc/netplan/$f" || continue
-      [[ -f $GFS_PATH ]] || continue
+      [[ -f $GFS_PATH && ! -L $GFS_PATH ]] || continue
       p=$GFS_PATH
+      head -c "${GFS_MAX_BYTES:-1048576}" -- "$p" | grep -qE '^[[:space:]]*macaddress:[[:space:]]*['"'"'"]?[0-9A-Fa-f:]+['"'"'"]?[[:space:]]*$' || continue
       ct_do "$priv" "$base" cp -p --remove-destination "$p" "$p.vm2lxc-orig" || return $?
       ct_do "$priv" "$base" sed -i -E "$SED_NETPLAN_EXPR" "$p" || return $?
     done < <(gfs_entries "$root" /etc/netplan)
   fi
-  # Units that cannot work in an unprivileged container: the console that does not exist, and the kernel
-  # filesystems a container may not mount (they only show up as failed units).
+  # Units that cannot work in an unprivileged container: the console that does not exist, the QEMU guest
+  # agent, and the kernel filesystems a container may not mount (they only show up as failed units).
   if gfs_is_dir "$root" /etc/systemd/system; then
     local sys=$GFS_PATH u
-    for u in serial-getty@ttyS0.service sys-kernel-config.mount sys-kernel-debug.mount sys-kernel-tracing.mount; do
+    for u in serial-getty@ttyS0.service qemu-guest-agent.service sys-kernel-config.mount sys-kernel-debug.mount sys-kernel-tracing.mount; do
       ct_do "$priv" "$base" ln -sfn /dev/null "$sys/$u" || return $?
     done
   fi

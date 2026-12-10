@@ -107,7 +107,7 @@ load helpers
   load_libs common
   local good bad
   for good in 100 101 999999999; do vmid_valid "$good" || { echo "rejected $good"; return 1; }; done
-  for bad in '' 0 99 abc 10a '1 00' '-100' '100;ls' '1000000000'; do
+  for bad in '' 0 99 000 099 0100 abc 10a '1 00' '-100' '100;ls' '1000000000'; do
     if vmid_valid "$bad"; then echo "accepted '$bad'"; return 1; fi
   done
 }

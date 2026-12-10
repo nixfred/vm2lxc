@@ -6,7 +6,7 @@
 [[ -n ${_VM2LXC_COMMON:-} ]] && return 0
 _VM2LXC_COMMON=1
 
-VM2LXC_VERSION="0.0.1-dev"
+VM2LXC_VERSION="0.2.0-alpha"
 
 # Exit codes. 0/10/20 are preflight verdicts; the rest are errors (sysexits-flavoured).
 EXIT_OK=0
@@ -74,9 +74,9 @@ warn() {
   printf 'vm2lxc: warning: %s\n' "$*" >&2
 }
 
-# A VMID is a plain number, 100 or higher (Proxmox's own lower bound).
+# A VMID is a plain integer, 100 or higher (Proxmox's own lower bound, no leading zeros).
 vmid_valid() {
-  [[ $1 =~ ^[0-9]{3,9}$ ]]
+  [[ $1 =~ ^[1-9][0-9]{2,8}$ ]]
 }
 
 # progress_emit <stage> <i> <n> <step-kind>: tell the menu's progress bar which step is about to run, as one

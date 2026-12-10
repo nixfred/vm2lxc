@@ -91,10 +91,10 @@ gfs_entries() {
   done
 }
 
-# gfs_pkg_installed <root> <name>: dpkg (Status: ... installed) or apk (P:name) says it is there.
+# gfs_pkg_installed <root> <name>: dpkg (Status: ... installed), apk (P:name) or pacman (%NAME%) says it is there.
 # <name> is chosen by this tool, never by the guest.
 gfs_pkg_installed() {
-  local root=$1 pkg=$2
+  local root=$1 pkg=$2 d
   if gfs_is_file "$root" /var/lib/dpkg/status; then
     gfs_cat "$root" /var/lib/dpkg/status "$GFS_MAX_DB_BYTES" |
       awk -v p="$pkg" 'BEGIN { RS = ""; FS = "\n" }
@@ -103,6 +103,16 @@ gfs_pkg_installed() {
   fi
   if gfs_is_file "$root" /lib/apk/db/installed; then
     gfs_cat "$root" /lib/apk/db/installed "$GFS_MAX_DB_BYTES" | grep -qx "P:$pkg" && return 0
+  fi
+  if gfs_is_dir "$root" /var/lib/pacman/local; then
+    while IFS= read -r d; do
+      [[ $d == "$pkg-"* ]] || continue
+      if gfs_is_file "$root" "/var/lib/pacman/local/$d/desc" &&
+        gfs_cat "$root" "/var/lib/pacman/local/$d/desc" 65536 |
+        awk -v p="$pkg" 'prev == "%NAME%" && $0 == p { f = 1 } { prev = $0 } END { exit !f }'; then
+        return 0
+      fi
+    done < <(gfs_entries "$root" /var/lib/pacman/local)
   fi
   return 1
 }

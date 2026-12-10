@@ -754,11 +754,12 @@ summary() { # <exit code> <log text> <engine args...>: the top of the result scr
   [[ $output == *"Tailscale: the VM and the container are ONE node. Do not run both."* ]]
 }
 
-@test "result screen, undo succeeded: says the container is gone, repeats the engine's line, and what to do next" {
+@test "result screen, undo succeeded: says the container is gone, repeats the engine's line, and gives the exact VM id" {
   run summary 0 $'Undone. Container 613 is gone and VM 603 is running again.' undo 613
   [[ $output == *"SUCCESS: container 613 was destroyed and the conversion is undone."* ]]
   [[ $output == *"Undone. Container 613 is gone and VM 603 is running again."* ]]
-  [[ $output == *"WHAT TO DO NEXT"* && $output == *"qm status"* && $output == *"main menu > Convert"* ]]
+  [[ $output == *"WHAT TO DO NEXT"* && $output == *"qm status 603"* && $output == *"main menu > Convert"* ]]
+  [[ $output != *"<vm id>"* ]]
 }
 
 @test "result screen, inspect and cleanup succeeded: each says what it did and what is next" {

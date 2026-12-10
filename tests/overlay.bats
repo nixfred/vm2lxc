@@ -214,3 +214,17 @@ no_tool_called() {
   [[ $output == *"12 ran: os-release docker"* ]]
   assert_nothing_left
 }
+
+@test "preflight: when the disk mounts cleanly but has no Linux root, pending checks are counted once (12, never 24)" {
+  local d=/dev/zvol/rpool/data/vm2lxc-100-rtest01-scsi0
+  seed_zvol "rpool/data/vm-100-disk-0"
+  seed_lsblk_dev "$d" "$d" "$d-part1 ext4"
+  # empty ext4 partition: no /etc or /usr, so pick_guest_root returns 1
+  mkdir -p "$FAKE_STATE/guest/$(fake_enc "$d-part1")"
+  go preflight 100
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ $output == *"12 guest-internal checks were not run (no Linux root filesystem"* ]]
+  [[ $output == *"12 not checked (no Linux root filesystem"* ]]
+  [[ $output != *"24 guest-internal"* && $output != *"24 not checked"* ]]
+  assert_nothing_left
+}

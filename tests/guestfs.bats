@@ -152,3 +152,13 @@ EOT
   gfs_pkg_installed "$G" tailscale
   must_fail gfs_pkg_installed "$G" tail
 }
+
+@test "pkg: Arch pacman local db matches exact %NAME% and ignores prefix-only matches" {
+  gput var/lib/pacman/local/docker-1:27.0-1/desc $'%NAME%\ndocker\n\n%VERSION%\n1:27.0-1\n'
+  gput var/lib/pacman/local/nfs-utils-2.7.1-1/desc $'%NAME%\nnfs-utils\n'
+  gput var/lib/pacman/local/docker-compose-2.29.0-1/desc $'%NAME%\ndocker-compose\n'
+  gfs_pkg_installed "$G" docker
+  gfs_pkg_installed "$G" nfs-utils
+  must_fail gfs_pkg_installed "$G" nfs
+  must_fail gfs_pkg_installed "$G" dock
+}

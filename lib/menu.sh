@@ -81,8 +81,10 @@ menu_result_summary() {
         printf 'SUCCESS: container %s was destroyed and the conversion is undone.\n\n' "$subject"
         line=$(grep -E '^Undone\.' "$UI_TMP/run.log" 2>/dev/null | head -1 || true)
         if [[ -n $line ]]; then printf '%s\n\n' "$line"; fi
+        local vm_hint="<vm id>"
+        if [[ $line =~ VM[[:space:]]([0-9]+) ]]; then vm_hint=${BASH_REMATCH[1]}; fi
         printf 'WHAT TO DO NEXT\n'
-        printf '  1. Check the VM:        qm status <vm id>\n'
+        printf '  1. Check the VM:        qm status %s\n' "$vm_hint"
         printf '  2. Convert again:       main menu > Convert\n'
         printf '  3. Nothing is left over: %s cleanup   (lists only)\n' "$self"
         ;;
@@ -243,7 +245,7 @@ menu_yn() { if (($1)); then printf yes; else printf no; fi; }
 
 # menu_convert_hub <vmid>: rc 0 it ran, 1 back to the VM list, 2 quit
 menu_convert_hub() {
-  local vmid=$1 vname vstate seen=0 def rc field hctid hhost hmem hcores hpriv=0 hstart=0 stop_note=""
+  local vmid=$1 vname vstate seen=0 def rc field hctid hhost vmem vcores hmem hcores hpriv=0 hstart=0 stop_note=""
   local -a args
   vm_context_load "$vmid" 2>/dev/null || {
     ui_msg "Cannot read VM $vmid" "VM $vmid could not be read on node $PVE_NODE_NAME. Nothing was changed."
@@ -252,9 +254,15 @@ menu_convert_hub() {
   sanitize_text "$(qmc_get name '(unnamed)')"
   vname=$REPLY
   hctid=$(pve_nextid 2>/dev/null) || hctid=""
+  if [[ ! $hctid =~ $RE_CTID ]]; then
+    ui_msg "No free container id" "Could not read a free container id from Proxmox (pvesh get /cluster/nextid failed). Nothing was changed."
+    return 1
+  fi
   hhost=$(conv_hostname "$(qmc_get name)" "$hctid")
-  hmem=$(qmc_memory_mb)
-  hcores=$(qmc_cores)
+  vmem=$(qmc_memory_mb)
+  vcores=$(qmc_cores)
+  hmem=$vmem
+  hcores=$vcores
   vstate=$(vm_run_state "$vmid")
   if [[ $vstate == running ]]; then stop_note=", stopping the VM first"; fi
   while :; do
@@ -295,8 +303,8 @@ menu_convert_hub() {
         case $field in
           ctid) ui_input "Container id" "The id of the NEW container: 100 or higher, not used by any VM or container." "$hctid" menu_valid_ctid "That id is not valid or is already used by a VM or a container." || rc=$? ;;
           hostname) ui_input "Hostname" "The container's hostname (lower-case letters, digits and '-')." "$hhost" menu_valid_hostname "Use lower-case letters, digits and '-', starting and ending with a letter or digit." || rc=$? ;;
-          memory) ui_input "RAM" "Container RAM in MB (the VM has ${hmem})." "$hmem" menu_valid_memory "Give a whole number of MB (at least 10)." || rc=$? ;;
-          cores) ui_input "Cores" "Container cores." "$hcores" menu_valid_cores "Give a whole number." || rc=$? ;;
+          memory) ui_input "RAM" "Container RAM in MB (the VM has ${vmem})." "$hmem" menu_valid_memory "Give a whole number of MB (at least 10)." || rc=$? ;;
+          cores) ui_input "Cores" "Container cores (the VM has ${vcores})." "$hcores" menu_valid_cores "Give a whole number." || rc=$? ;;
         esac
         if ((rc == 2)); then return 2; fi
         if ((rc == 0)); then

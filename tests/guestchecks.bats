@@ -70,6 +70,17 @@ debian_guest() {
   has_finding yellow guest-os-release "no ID"
 }
 
+@test "os-release: BSD and appliance OS IDs are RED" {
+  local id
+  for id in opnsense pfsense freebsd haos vyos openwrt; do
+    fresh
+    gput etc/os-release "ID=$id"$'\n'"PRETTY_NAME=\"$id appliance\""$'\n'
+    run_check os_release
+    has_finding red guest-os-release "appliance or non-Linux"
+    [ "$VERDICT" = red ]
+  done
+}
+
 @test "os-release: a hostile PRETTY_NAME cannot put an escape sequence on the terminal" {
   gput etc/os-release $'ID=debian\nPRETTY_NAME="Evil\033[31m\xc2\x9b2J"\n'
   run_check os_release
@@ -93,10 +104,14 @@ debian_guest() {
   has_finding red guest-docker "var/lib/docker"
 }
 
-@test "docker: the dockerd binary, podman data, or an installed package is red" {
+@test "docker: the dockerd binary, podman data, containerd binary, or an installed package is red" {
   gput usr/bin/dockerd ""
   run_check docker
   has_finding red guest-docker "dockerd"
+  fresh
+  gput usr/bin/containerd ""
+  run_check docker
+  has_finding red guest-docker "containerd"
   fresh
   gput var/lib/containers/storage/x "d"
   run_check docker
@@ -126,10 +141,12 @@ debian_guest() {
   has_finding red guest-kernel-modules "out-of-tree"
 }
 
-@test "kernel-modules: modules loaded at boot are yellow, and nothing special is no finding" {
+@test "kernel-modules: modules loaded at boot are yellow, filenames with spaces or globs stay safe, and nothing special is no finding" {
   gput etc/modules $'# comment\nwireguard\n\nbr_netfilter # inline\n'
+  gput "etc/modules-load.d/my mod.conf" $'overlay\n'
+  gput "etc/modules-load.d/star*.conf" $'tun\n'
   run_check kernel_modules
-  has_finding yellow guest-kernel-modules "wireguard br_netfilter"
+  has_finding yellow guest-kernel-modules "wireguard br_netfilter overlay tun"
   [ "$VERDICT" = yellow ]
   fresh
   debian_guest
@@ -137,7 +154,7 @@ debian_guest() {
   no_finding guest-kernel-modules
 }
 
-@test "nfs-server: an export line or the package is red; an empty or commented exports file is not" {
+@test "nfs-server: an export line, /etc/exports.d, package (dpkg/pacman), or rpc.nfsd binary is red; empty/commented is not" {
   gput etc/exports $'# nothing\n\n'
   run_check nfs_server
   no_finding guest-nfs-server
@@ -146,7 +163,19 @@ debian_guest() {
   run_check nfs_server
   has_finding red guest-nfs-server "NFS server"
   fresh
+  gput etc/exports.d/media.exports $'/srv/media 10.0.0.0/24(ro)\n'
+  run_check nfs_server
+  has_finding red guest-nfs-server "NFS server"
+  fresh
   gput var/lib/dpkg/status $'Package: nfs-kernel-server\nStatus: install ok installed\n'
+  run_check nfs_server
+  has_finding red guest-nfs-server
+  fresh
+  gput var/lib/pacman/local/nfs-utils-2.7.1-1/desc $'%NAME%\nnfs-utils\n'
+  run_check nfs_server
+  has_finding red guest-nfs-server
+  fresh
+  gput usr/sbin/rpc.nfsd ""
   run_check nfs_server
   has_finding red guest-nfs-server
 }
@@ -161,12 +190,16 @@ debian_guest() {
   [ "$GUEST_HAS_CLOUDINIT" = 1 ]
 }
 
-@test "snap: snap files or the package is yellow" {
+@test "snap: snap files, package, or snapd binary is yellow" {
   gput var/lib/snapd/snaps/core22_1.snap "x"
   run_check snap
   has_finding yellow guest-snap "1 snap file"
   fresh
   gput var/lib/dpkg/status $'Package: snapd\nStatus: install ok installed\n'
+  run_check snap
+  has_finding yellow guest-snap "snapd is installed"
+  fresh
+  gput usr/lib/snapd/snapd ""
   run_check snap
   has_finding yellow guest-snap "snapd is installed"
 }
@@ -179,12 +212,13 @@ debian_guest() {
   no_finding guest-fstab-netmounts
 }
 
-@test "fstab-netmounts: nfs, cifs and virtiofs lines are yellow" {
-  gput etc/fstab $'UUID=1 / ext4 defaults 0 1\nnas:/export /mnt/nas nfs4 defaults 0 0\n//srv/s /mnt/s cifs ro 0 0\nshare /mnt/h virtiofs defaults 0 0\n'
+@test "fstab-netmounts: nfs, cifs and virtiofs lines are yellow; glob characters never expand against the host" {
+  gput etc/fstab $'UUID=1 / ext4 defaults 0 1\nnas:/export /mnt/nas nfs4 defaults 0 0\n//srv/s /mnt/s cifs ro 0 0\nshare /mnt/h virtiofs defaults 0 0\n* /* nfs defaults 0 0\n'
   run_check fstab_netmounts
   has_finding yellow guest-fstab-netmounts "/mnt/nas(nfs4)"
   has_finding yellow guest-fstab-netmounts "/mnt/s(cifs)"
   has_finding yellow guest-fstab-netmounts "/mnt/h(virtiofs)"
+  has_finding yellow guest-fstab-netmounts "/*(nfs)"
 }
 
 @test "tailscale: node state is yellow (identity moves), an installed but logged-out client is info, none is nothing" {
@@ -272,12 +306,20 @@ debian_guest() {
   [ "$N_RED" -eq 0 ]
 }
 
-@test "nested-virt: libvirt or qemu-system installed, or libvirt domains, is red" {
+@test "nested-virt: libvirt or qemu-system installed, binaries present, or libvirt domains, is red" {
   run_check nested_virt
   no_finding guest-nested-virt
   gput var/lib/dpkg/status $'Package: libvirt-daemon-system\nStatus: install ok installed\n'
   run_check nested_virt
   has_finding red guest-nested-virt "libvirt-daemon-system"
+  fresh
+  gput usr/sbin/libvirtd ""
+  run_check nested_virt
+  has_finding red guest-nested-virt "/usr/sbin/libvirtd"
+  fresh
+  gput usr/bin/qemu-system-x86_64 ""
+  run_check nested_virt
+  has_finding red guest-nested-virt "qemu-system-x86_64"
   fresh
   gput etc/libvirt/qemu/vm.xml "x"
   run_check nested_virt

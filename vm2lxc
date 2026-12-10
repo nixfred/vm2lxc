@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # vm2lxc: convert a QEMU VM on a Proxmox VE host into an LXC container, safely.
 #
-# WORK IN PROGRESS. This slice ships the read-only `preflight` and `scan`.
-# `convert`, `undo` and `cleanup` are stubs that only say "not implemented".
-# A plain deterministic script: no AI inside the tool.
+# Plain deterministic bash and jq: no AI inside the tool, no network access.
+# Source disks are never modified; every host mutation passes through lib/hostexec.sh.
 set -euo pipefail
 
 VM2LXC_SELF=$(readlink -f "${BASH_SOURCE[0]}")

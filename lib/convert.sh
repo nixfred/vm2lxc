@@ -68,29 +68,40 @@ conv_tag() {
 
 # conv_guest_ifnames <root>: the interface names the guest's own network config uses, in order, one per line
 conv_guest_ifnames() {
-  local root=$1 f line name seen=" "
-  local -a files=()
+  local root=$1 f line name seen=" " rest tok
+  local -a files=() toks=()
   if gfs_is_file "$root" /etc/network/interfaces; then files+=(/etc/network/interfaces); fi
   while IFS= read -r f; do files+=("/etc/network/interfaces.d/$f"); done < <(gfs_entries "$root" /etc/network/interfaces.d 2>/dev/null)
   while IFS= read -r f; do files+=("/etc/netplan/$f"); done < <(gfs_entries "$root" /etc/netplan 2>/dev/null | grep -E '\.ya?ml$' || true)
   while IFS= read -r f; do files+=("/etc/systemd/network/$f"); done < <(gfs_entries "$root" /etc/systemd/network 2>/dev/null | grep -E '\.network$' || true)
+  while IFS= read -r f; do files+=("/etc/NetworkManager/system-connections/$f"); done < <(gfs_entries "$root" /etc/NetworkManager/system-connections 2>/dev/null | grep -E '\.nmconnection$' || true)
+  while IFS= read -r f; do files+=("/etc/sysconfig/network-scripts/$f"); done < <(gfs_entries "$root" /etc/sysconfig/network-scripts 2>/dev/null | grep -E '^ifcfg-[A-Za-z0-9_.-]+$' || true)
   for f in "${files[@]}"; do
     gfs_is_file "$root" "$f" || continue
     while IFS= read -r line; do
       line=${line%%#*}
-      name=""
-      if [[ $line =~ ^[[:space:]]*(auto|allow-hotplug|iface)[[:space:]]+([A-Za-z0-9_.:-]+) ]]; then
-        name=${BASH_REMATCH[2]}
-      elif [[ $line =~ ^[[:space:]]*set-name:[[:space:]]*\"?([A-Za-z0-9_.-]+) ]]; then
-        name=${BASH_REMATCH[1]}
+      toks=()
+      if [[ $line =~ ^[[:space:]]*(auto|allow-hotplug)[[:space:]]+(.+)$ ]]; then
+        rest=${BASH_REMATCH[2]}
+        read -ra toks <<<"$rest"
+      elif [[ $line =~ ^[[:space:]]*iface[[:space:]]+([A-Za-z0-9_.:-]+) ]]; then
+        toks=("${BASH_REMATCH[1]}")
+      elif [[ $line =~ ^[[:space:]]*set-name:[[:space:]]*[\'\"]?([A-Za-z0-9_.-]+)[\'\"]?[[:space:]]*$ ]]; then
+        toks=("${BASH_REMATCH[1]}")
       elif [[ $line =~ ^[[:space:]]+((en|eth|ens|enp|eno|enx)[A-Za-z0-9]*[0-9]):[[:space:]]*$ ]]; then # ends in a digit: 'ethernets:' is a netplan key, not a NIC
-        name=${BASH_REMATCH[1]}
+        toks=("${BASH_REMATCH[1]}")
       elif [[ $line =~ ^[[:space:]]*Name=((en|eth|ens|enp|eno|enx)[A-Za-z0-9]*[0-9])[[:space:]]*$ ]]; then
-        name=${BASH_REMATCH[1]}
+        toks=("${BASH_REMATCH[1]}")
+      elif [[ $line =~ ^[[:space:]]*interface-name=([A-Za-z0-9_.-]+)[[:space:]]*$ ]]; then
+        toks=("${BASH_REMATCH[1]}")
+      elif [[ $line =~ ^[[:space:]]*DEVICE=[\'\"]?([A-Za-z0-9_.-]+)[\'\"]?[[:space:]]*$ ]]; then
+        toks=("${BASH_REMATCH[1]}")
       fi
-      [[ -n $name && $name != lo && $name != *:* && ${#name} -le 15 && $seen != *" $name "* ]] || continue
-      seen+="$name "
-      printf '%s\n' "$name"
+      for name in "${toks[@]}"; do
+        [[ $name =~ ^[A-Za-z0-9_.-]+$ && $name != lo && $name != *:* && ${#name} -le 15 && $seen != *" $name "* ]] || continue
+        seen+="$name "
+        printf '%s\n' "$name"
+      done
     done < <(gfs_cat "$root" "$f")
   done
 }
@@ -107,14 +118,12 @@ conv_netplan_mac_match() {
 
 # conv_fstab_mountpoint <root> <uuid> <label>: where the guest's fstab mounts the filesystem with that id
 conv_fstab_mountpoint() {
-  local root=$1 uuid=$2 label=$3 line dev mp
+  local root=$1 uuid=$2 label=$3 line dev mp fs _rest
   gfs_is_file "$root" /etc/fstab || return 1
   while IFS= read -r line; do
     line=${line%%#*}
-    # shellcheck disable=SC2086
-    set -- $line
-    (($# >= 3)) || continue
-    dev=$1 mp=$2
+    read -r dev mp fs _rest <<<"$line"
+    [[ -n $dev && -n $mp && -n $fs ]] || continue
     if [[ -n $uuid && ($dev == "UUID=$uuid" || $dev == "/dev/disk/by-uuid/$uuid") ]] ||
       [[ -n $label && ($dev == "LABEL=$label" || $dev == "/dev/disk/by-label/$label") ]]; then
       [[ $mp =~ ^/[A-Za-z0-9_./-]*$ && $mp != *..* && $mp != / ]] || return 1

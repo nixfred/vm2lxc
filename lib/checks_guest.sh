@@ -111,6 +111,8 @@ guest_check_os_release() {
   GUEST_OSTYPE=$(g_ostype_for "$GUEST_OS_ID" "$GUEST_OS_LIKE")
   if [[ -z $GUEST_OS_ID ]]; then
     finding yellow guest-os-release guest "/etc/os-release has no ID: the distro could not be identified (ostype=unmanaged)"
+  elif [[ ${GUEST_OS_ID,,} =~ ^(pfsense|opnsense|freebsd|openbsd|netbsd|truenas|freenas|haos|hassos|vyos|openwrt|routeros|esxi|unraid)$ ]]; then
+    finding red guest-os-release guest "guest OS is ${GUEST_OS_PRETTY:-$GUEST_OS_ID} (ID=$GUEST_OS_ID): an appliance or non-Linux OS, which cannot run in a Linux container"
   else
     finding info guest-os-release guest "guest OS: ${GUEST_OS_PRETTY:-$GUEST_OS_ID} (detected ostype: $GUEST_OSTYPE)"
   fi
@@ -125,7 +127,7 @@ guest_check_docker() {
   for pkg in docker-ce docker.io podman containerd containerd.io docker; do
     gfs_pkg_installed "$root" "$pkg" && hit+=("package $pkg is installed")
   done
-  for f in /usr/bin/dockerd /usr/sbin/dockerd /usr/bin/podman; do
+  for f in /usr/bin/dockerd /usr/sbin/dockerd /usr/bin/podman /usr/bin/containerd; do
     gfs_exists "$root" "$f" && hit+=("$f exists")
   done
   if ((${#hit[@]} > 0)); then
@@ -149,8 +151,12 @@ guest_check_kernel_modules() {
     finding red guest-kernel-modules guest "out-of-tree kernel modules under /lib/modules (kernels:$REPLY): the container has no kernel of its own"
   fi
   # modules the guest loads at boot: they must exist on the host kernel, or the unit fails
-  local f line
-  for f in /etc/modules $(gfs_entries "$root" /etc/modules-load.d 2>/dev/null | sed 's#^#/etc/modules-load.d/#'); do
+  local f mf line
+  local -a mfiles=(/etc/modules)
+  while IFS= read -r mf; do
+    mfiles+=("/etc/modules-load.d/$mf")
+  done < <(gfs_entries "$root" /etc/modules-load.d 2>/dev/null)
+  for f in "${mfiles[@]}"; do
     gfs_is_file "$root" "$f" || continue
     while IFS= read -r line; do
       line=${line%%#*}
@@ -165,14 +171,20 @@ guest_check_kernel_modules() {
 }
 
 guest_check_nfs_server() {
-  local root=$1 line found=0
-  if gfs_is_file "$root" /etc/exports; then
+  local root=$1 line f ef found=0
+  local -a efiles=(/etc/exports)
+  while IFS= read -r ef; do
+    [[ $ef == *.exports ]] && efiles+=("/etc/exports.d/$ef")
+  done < <(gfs_entries "$root" /etc/exports.d 2>/dev/null)
+  for f in "${efiles[@]}"; do
+    gfs_is_file "$root" "$f" || continue
     while IFS= read -r line; do
       line=${line%%#*}
       [[ -n ${line//[[:space:]]/} ]] && found=1
-    done < <(gfs_cat "$root" /etc/exports)
-  fi
-  if ((found)) || gfs_pkg_installed "$root" nfs-kernel-server; then
+    done < <(gfs_cat "$root" "$f")
+  done
+  if ((found)) || gfs_pkg_installed "$root" nfs-kernel-server || gfs_pkg_installed "$root" nfs-utils ||
+    gfs_exists "$root" /usr/sbin/rpc.nfsd || gfs_exists "$root" /sbin/rpc.nfsd; then
     finding red guest-nfs-server guest "the guest is a kernel NFS server (nfs-kernel-server / /etc/exports): an unprivileged container cannot run nfsd"
   fi
 }
@@ -190,20 +202,18 @@ guest_check_snap() {
   if gfs_dir_nonempty "$root" /var/lib/snapd/snaps; then
     while IFS= read -r f; do n=$((n + 1)); done < <(gfs_entries "$root" /var/lib/snapd/snaps)
     finding yellow guest-snap guest "snapd is installed with $n snap file(s): snaps do not run in an unprivileged container (squashfs mounts, AppArmor)"
-  elif gfs_pkg_installed "$root" snapd; then
+  elif gfs_pkg_installed "$root" snapd || gfs_exists "$root" /usr/lib/snapd/snapd || gfs_exists "$root" /usr/libexec/snapd/snapd; then
     finding yellow guest-snap guest "snapd is installed (no snaps found): it will not work in an unprivileged container"
   fi
 }
 
 guest_check_fstab_netmounts() {
-  local root=$1 line dev mp fs bad=""
+  local root=$1 line dev mp fs _rest bad=""
   gfs_is_file "$root" /etc/fstab || return 0
   while IFS= read -r line; do
     line=${line%%#*}
-    # shellcheck disable=SC2086
-    set -- $line
-    (($# >= 3)) || continue
-    dev=$1 mp=$2 fs=$3
+    read -r dev mp fs _rest <<<"$line"
+    [[ -n $dev && -n $mp && -n $fs ]] || continue
     case $fs in
       nfs | nfs4 | cifs | smb3 | smbfs | glusterfs | ceph | fuse.sshfs | fuse.glusterfs | 9p | virtiofs | davfs | fuse.rclone)
         bad+=" $mp($fs)"
@@ -302,10 +312,16 @@ guest_check_iscsi_multipath() {
 }
 
 guest_check_nested_virt() {
-  local root=$1 pkg
-  for pkg in libvirt-daemon-system libvirt-daemon qemu-system-x86 qemu-kvm qemu-system-x86-64; do
+  local root=$1 pkg bin
+  for pkg in libvirt-daemon-system libvirt-daemon libvirt qemu-system-x86 qemu-kvm qemu-system-x86-64 qemu-base qemu-full; do
     if gfs_pkg_installed "$root" "$pkg"; then
       finding red guest-nested-virt guest "the guest runs virtual machines ($pkg is installed): a container has no /dev/kvm"
+      return 0
+    fi
+  done
+  for bin in /usr/sbin/libvirtd /usr/bin/libvirtd /usr/bin/virtqemud /usr/bin/qemu-system-x86_64 /usr/libexec/qemu-kvm; do
+    if gfs_exists "$root" "$bin"; then
+      finding red guest-nested-virt guest "the guest runs virtual machines ($bin exists): a container has no /dev/kvm"
       return 0
     fi
   done
