@@ -245,7 +245,7 @@ menu_yn() { if (($1)); then printf yes; else printf no; fi; }
 
 # menu_convert_hub <vmid>: rc 0 it ran, 1 back to the VM list, 2 quit
 menu_convert_hub() {
-  local vmid=$1 vname vstate seen=0 def rc field hctid hhost vmem vcores hmem hcores hpriv=0 hstart=0 stop_note=""
+  local vmid=$1 vname vstate seen=0 def rc field hctid hhost vmem vcores hmem hcores hsize=keep hpriv=0 hstart=0 stop_note="" sz_label=""
   local -a args
   vm_context_load "$vmid" 2>/dev/null || {
     ui_msg "Cannot read VM $vmid" "VM $vmid could not be read on node $PVE_NODE_NAME. Nothing was changed."
@@ -263,12 +263,19 @@ menu_convert_hub() {
   vcores=$(qmc_cores)
   hmem=$vmem
   hcores=$vcores
+  sizing_collect "$vmid"
+  sizing_judge "$vmem" "$vcores"
   vstate=$(vm_run_state "$vmid")
   if [[ $vstate == running ]]; then stop_note=", stopping the VM first"; fi
   while :; do
     args=(convert "$vmid" --ctid "$hctid" --hostname "$hhost" --memory "$hmem" --cores "$hcores")
     if ((hpriv)); then args+=(--privileged); fi
     if ((hstart)); then args+=(--start); fi
+    if [[ ${SZ[mode]:-keep} == choices ]]; then
+      sz_label="$hsize (rec ${SZ[mem_rec]}M/${SZ[cpu_rec]:-$vcores}c, ${SZ[confidence]^^})"
+    else
+      sz_label="$hsize (${SZ[confidence]^^}, <24h history)"
+    fi
     def=plan
     if ((seen)); then def="continue"; fi
     rc=0
@@ -277,6 +284,7 @@ menu_convert_hub() {
       plan "Show the full plan (changes nothing)" \
       ctid "$(printf '%-26s %s' 'Container id' "$hctid")" \
       hostname "$(printf '%-26s %s' 'Hostname' "$hhost")" \
+      sizing "$(printf '%-26s %s' 'Sizing (RRD)' "$sz_label")" \
       memory "$(printf '%-26s %s' 'RAM (MB)' "$hmem")" \
       cores "$(printf '%-26s %s' 'Cores' "$hcores")" \
       privileged "$(printf '%-26s %s' 'Privileged container' "$(menu_yn "$hpriv")")" \
@@ -297,6 +305,30 @@ menu_convert_hub() {
       continue)
         if menu_continue convert "Converting VM $vmid" "${args[@]}"; then return 0; fi
         ;;
+      sizing)
+        if [[ ${SZ[mode]:-keep} != choices ]]; then
+          ui_msg "Sizing (RRD)" "RRD confidence is ${SZ[confidence]^^} (under 24h of history or unreadable): keeping the VM's current size (${vmem} MB RAM, ${vcores} cores). You can still edit RAM and Cores directly."
+        else
+          local rec_m=${SZ[mem_rec]} lean_m=${SZ[mem_lean]} rec_c=${SZ[cpu_rec]:-$vcores} lean_c=${SZ[cpu_lean]:-$vcores} rec_save lean_save sz_def
+          rec_save=$((vmem - rec_m))
+          lean_save=$((vmem - lean_m))
+          sz_def=recommended
+          if [[ $hsize == lean || $hsize == keep ]]; then sz_def=$hsize; fi
+          rc=0
+          ui_menu "Sizing preset (VM $vmid)" "RRD ${SZ[tf]} history, confidence ${SZ[confidence]^^} (p95 ${SZ[mem_p95]}M, max ${SZ[mem_max]}M). Pick a size:" "$sz_def" \
+            recommended "Recommended: ${SZ[mem_rec]} MB RAM, ${rec_c} core(s)  (saves ${rec_save}M)" \
+            lean "Lean:        ${SZ[mem_lean]} MB RAM, ${lean_c} core(s)  (saves ${lean_save}M)" \
+            keep "Keep VM:     ${vmem} MB RAM, ${vcores} core(s)" || rc=$?
+          if ((rc == 2)); then return 2; fi
+          if ((rc == 0)); then
+            case $REPLY in
+              recommended) hmem=${SZ[mem_rec]} hcores=$rec_c hsize=recommended seen=0 ;;
+              lean) hmem=${SZ[mem_lean]} hcores=$lean_c hsize=lean seen=0 ;;
+              keep) hmem=$vmem hcores=$vcores hsize=keep seen=0 ;;
+            esac
+          fi
+        fi
+        ;;
       ctid | hostname | memory | cores)
         field=$REPLY # REPLY is overwritten by the input box: remember which setting this is
         rc=0
@@ -311,8 +343,8 @@ menu_convert_hub() {
           case $field in
             ctid) hctid=$REPLY ;;
             hostname) hhost=$REPLY ;;
-            memory) hmem=$REPLY ;;
-            cores) hcores=$REPLY ;;
+            memory) hmem=$REPLY hsize=custom ;;
+            cores) hcores=$REPLY hsize=custom ;;
           esac
           seen=0 # any edit makes the plan stale: the next Enter shows it again
         fi
@@ -501,7 +533,7 @@ menu_answers() {
     scan) allowed=" action " ;;
     preflight) allowed=" action vm " ;;
     inspect) allowed=" action vm continue " ;;
-    convert) allowed=" action vm ctid hostname memory cores privileged start continue " ;;
+    convert) allowed=" action vm ctid hostname memory cores size privileged start continue " ;;
     undo) allowed=" action ct continue " ;;
     cleanup) allowed=" action continue " ;;
   esac
@@ -525,6 +557,7 @@ menu_answers() {
     if [[ -n ${ANSWERS[hostname]:-} ]]; then args+=(--hostname "${ANSWERS[hostname]}"); fi
     if [[ -n ${ANSWERS[memory]:-} ]]; then args+=(--memory "${ANSWERS[memory]}"); fi
     if [[ -n ${ANSWERS[cores]:-} ]]; then args+=(--cores "${ANSWERS[cores]}"); fi
+    if [[ -n ${ANSWERS[size]:-} ]]; then args+=(--size "${ANSWERS[size]}"); fi
     if [[ ${ANSWERS[privileged]:-no} == yes ]]; then args+=(--privileged); fi
     if [[ ${ANSWERS[start]:-no} == yes ]]; then args+=(--start); fi
   fi

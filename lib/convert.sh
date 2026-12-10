@@ -34,6 +34,7 @@ CONV_OPTS=()  # pct create options after the archive, as '--name' 'value' pairs
 CONV_NOTES=() # things worth printing
 CONV_USB_LOST=() # usbN settings that could NOT be mapped, repeated in the final summary (R39: never silent)
 CONV_TUN_MAPPED=0 CONV_TUN_MISSING=0 # Tailscale /dev/net/tun passthrough outcome (R41)
+CONV_SIZE_NOTE="" # RRD sizing note printed in plan when --size is used (D8)
 
 # conv_hostname <vm name> <ctid>: an RFC 1123 label from the VM's name
 conv_hostname() {
@@ -208,7 +209,7 @@ conv_inputs() {
   local vmid=$1 run=$2 i key kind size_mb boot_i=-1 n_mp=0 mpn
   PLAN_ERR=""
   CONV_NICS=() CONV_MPS=() CONV_OPTS=() CONV_NOTES=() CONV_USB_LOST=()
-  CONV_TUN_MAPPED=0 CONV_TUN_MISSING=0
+  CONV_TUN_MAPPED=0 CONV_TUN_MISSING=0 CONV_SIZE_NOTE=""
   CONV_PRIV=$OPT_PRIVILEGED
   CONV_MAPBASE=$(conv_subuid_base)
 
@@ -231,8 +232,29 @@ conv_inputs() {
     PLAN_ERR="'$CONV_HOSTNAME' is not a valid hostname"
     return 1
   }
-  CONV_MEM=${OPT_MEMORY:-$(qmc_memory_mb)}
-  CONV_CORES=${OPT_CORES:-$(qmc_cores)}
+  local vmem vcores smem scores
+  vmem=$(qmc_memory_mb)
+  vcores=$(qmc_cores)
+  smem=$vmem scores=$vcores
+  if [[ $OPT_SIZE == recommended || $OPT_SIZE == lean ]]; then
+    sizing_collect "$vmid"
+    sizing_judge "$vmem" "$vcores"
+    if [[ ${SZ[mode]:-keep} == choices ]]; then
+      if [[ $OPT_SIZE == recommended ]]; then
+        smem=${SZ[mem_rec]}
+        scores=${SZ[cpu_rec]:-$vcores}
+      else
+        smem=${SZ[mem_lean]}
+        scores=${SZ[cpu_lean]:-$vcores}
+      fi
+      CONV_SIZE_NOTE="sizing (--size $OPT_SIZE, RRD ${SZ[tf]}, confidence ${SZ[confidence]^^}): ${smem} MB RAM, ${scores} core(s) (VM has ${vmem} MB / ${vcores})"
+      if [[ -n ${SZ[note]:-} ]]; then CONV_SIZE_NOTE+="; ${SZ[note]% }"; fi
+    else
+      CONV_SIZE_NOTE="sizing (--size $OPT_SIZE): confidence ${SZ[confidence]^^} (under 24h or unreadable RRD history), keeping the VM's current size (${vmem} MB RAM, ${vcores} cores)"
+    fi
+  fi
+  CONV_MEM=${OPT_MEMORY:-$smem}
+  CONV_CORES=${OPT_CORES:-$scores}
   [[ $CONV_MEM =~ ^[0-9]{2,6}$ && $CONV_CORES =~ ^[0-9]{1,3}$ ]] || {
     PLAN_ERR="memory '$CONV_MEM' or cores '$CONV_CORES' is not a usable number"
     return 1
@@ -448,6 +470,7 @@ conv_print_inputs() {
   printf 'Container to create (decided before touching anything):\n'
   printf '  id %s, hostname %s, %s MB RAM, %s cores, %s\n' "$CONV_CTID" "$CONV_HOSTNAME" "$CONV_MEM" "$CONV_CORES" \
     "$( ((CONV_PRIV)) && echo 'PRIVILEGED (opt-in)' || echo 'unprivileged')"
+  if [[ -n $CONV_SIZE_NOTE ]]; then printf '  %s\n' "$CONV_SIZE_NOTE"; fi
   printf '  rootfs %s:%sG from disk %s (the boot disk)\n' "$CONV_BOOT_STORAGE" "$CONV_BOOT_GB" "$CONV_BOOT_KEY"
   for i in "${!CONV_MPS[@]}"; do
     IFS='|' read -r key mpn sto gb <<<"${CONV_MPS[$i]}"
@@ -506,10 +529,11 @@ conv_print_phase_b() {
 
 cmd_convert() {
   local vmid run vstate vm_lock was i n kind m mkey mtarget mdev mmnt mfs note
-  (($# == 1)) || die "$EXIT_USAGE" "usage: vm2lxc convert <vmid> [--yes] [--ctid N] [--start] [--privileged] [--memory MB] [--cores N] [--hostname NAME]"
+  (($# == 1)) || die "$EXIT_USAGE" "usage: vm2lxc convert <vmid> [--yes] [--ctid N] [--start] [--privileged] [--size keep|recommended|lean] [--memory MB] [--cores N] [--hostname NAME]"
   vmid=$1
   vmid_valid "$vmid" || die "$EXIT_USAGE" "not a valid VM id: '$vmid' (expected a number, 100 or higher)"
   [[ -z $OPT_CTID || $OPT_CTID =~ $RE_CTID ]] || die "$EXIT_USAGE" "--ctid needs a number, 100 or higher"
+  [[ -z $OPT_SIZE || $OPT_SIZE =~ ^(keep|recommended|lean)$ ]] || die "$EXIT_USAGE" "--size must be keep, recommended or lean (got '$OPT_SIZE')"
   host_context_load
   findings_reset
   vm_context_load "$vmid" ||

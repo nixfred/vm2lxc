@@ -798,3 +798,36 @@ summary() { # <exit code> <log text> <engine args...>: the top of the result scr
   grep -qF "The VM's own disks were never written" "$WT_LOG.text"
   assert_nothing_left
 }
+
+# --- D8 sizing choice in the menu and answers file ----------------------------------------------------------------
+
+@test "whiptail hub (D8): Sizing (RRD) is on the one screen, applies recommended/lean presets, and makes a viewed plan stale" {
+  seed_vm100
+  wt_script 'ok convert' 'ok 100' 'ok plan' 'ok sizing' 'ok recommended' 'ok continue' 'ok quit'
+  go menu
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  assert_walked
+  menu_n 1 'Convert\ VM\ 100' | grep -qF -- 'Sizing\ \(RRD\)'
+  # after viewing plan -> default continue; after changing sizing preset -> default back to plan, and command carries 1024/2
+  menu_n 2 'Convert\ VM\ 100' | grep -qF -e '--default-item continue'
+  menu_n 3 'Convert\ VM\ 100' | grep -qF -e '--default-item plan'
+  menu_plain_n 3 'Convert\ VM\ 100' | grep -qF -- '--memory 1024 --cores 2'
+  ct_conf 9100 | grep -qx 'memory: 1024'
+  ct_conf 9100 | grep -qx 'cores: 2'
+  assert_nothing_left
+}
+
+@test "answers (D8): size=recommended applies RRD sizing on convert, and is rejected on scan or with bad value" {
+  seed_vm100
+  f=$(af a <<<$'action=convert\nvm=100\nctid=900\nsize=recommended\ncontinue=yes')
+  go menu --answers "$f" --yes
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  ct_conf | grep -qx 'memory: 1024'
+  ct_conf | grep -qx 'cores: 2'
+  f=$(af a <<<$'action=scan\nsize=recommended')
+  go menu --answers "$f"
+  [ "$status" -eq 64 ]
+  f=$(af a <<<$'action=convert\nvm=100\nsize=gigantic')
+  go menu --answers "$f"
+  [ "$status" -eq 64 ]
+}

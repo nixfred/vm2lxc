@@ -24,7 +24,7 @@ declare -gA ANSWERS=()
 
 # --- the answers file (R33) ------------------------------------------------------------------------------------
 
-ANSWER_KEYS=" action vm ct ctid hostname memory cores privileged start continue "
+ANSWER_KEYS=" action vm ct ctid hostname memory cores size privileged start continue "
 
 # answer_valid <key> <value>: the same rules the command line applies to the same things.
 answer_valid() {
@@ -35,6 +35,7 @@ answer_valid() {
     hostname) [[ $2 =~ $RE_CT_NAME ]] ;;
     memory) [[ $2 =~ ^[0-9]{2,6}$ ]] ;;
     cores) [[ $2 =~ ^[0-9]{1,3}$ ]] ;;
+    size) [[ $2 =~ ^(keep|recommended|lean)$ ]] ;;
     privileged | start | continue) [[ $2 =~ ^(yes|no)$ ]] ;;
     *) return 1 ;;
   esac

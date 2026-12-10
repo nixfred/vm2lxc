@@ -872,3 +872,30 @@ go102() { # <fixture dir> <args...>
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ $output == *"staging space check"* && $output == *"4G free"* ]]
 }
+
+# --- RRD sizing choices (decision D8) ---------------------------------------------------------------------------------
+
+@test "convert --size recommended and lean apply RRD sizing; explicit --memory overrides --size" {
+  seed_vm100
+  go convert 100 --ctid "$CT" --size recommended
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ $output == *"id 900, hostname web-green, 1024 MB RAM, 2 cores, unprivileged"* ]]
+  [[ $output == *"sizing (--size recommended, RRD month, confidence HIGH): 1024 MB RAM, 2 core(s)"* ]]
+  go convert 100 --ctid "$CT" --size lean
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ $output == *"id 900, hostname web-green, 960 MB RAM, 2 cores, unprivileged"* ]]
+  go convert 100 --ctid "$CT" --size recommended --memory 2048 --yes
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  ct_conf | grep -qx 'memory: 2048'
+  ct_conf | grep -qx 'cores: 2'
+}
+
+@test "convert --size on a VM with <24h RRD history keeps the VM's current size (D8) and says why; bad --size is exit 64" {
+  go convert 106 --ctid "$CT" --size recommended
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ $output == *"id 900, hostname fresh-vm, 2048 MB RAM, 2 cores, unprivileged"* ]]
+  [[ $output == *"confidence INSUFFICIENT"* && $output == *"keeping the VM's current size"* ]]
+  go convert 100 --ctid "$CT" --size huge
+  [ "$status" -eq 64 ]
+  [[ $output == *"--size must be keep, recommended or lean"* ]]
+}

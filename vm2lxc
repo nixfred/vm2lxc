@@ -68,13 +68,14 @@ parse_args() {
         shift
         ;;
       --node=*) OPT_NODE=${1#*=} ;;
-      --ctid | --memory | --cores | --hostname)
+      --ctid | --memory | --cores | --hostname | --size)
         (($# >= 2)) || die "$EXIT_USAGE" "$1 needs a value"
         case $1 in
           --ctid) OPT_CTID=$2 ;;
           --memory) OPT_MEMORY=$2 ;;
           --cores) OPT_CORES=$2 ;;
           --hostname) OPT_HOSTNAME=$2 ;;
+          --size) OPT_SIZE=$2 ;;
         esac
         shift
         ;;
@@ -82,6 +83,7 @@ parse_args() {
       --memory=*) OPT_MEMORY=${1#*=} ;;
       --cores=*) OPT_CORES=${1#*=} ;;
       --hostname=*) OPT_HOSTNAME=${1#*=} ;;
+      --size=*) OPT_SIZE=${1#*=} ;;
       --privileged) OPT_PRIVILEGED=1 ;;
       --start) OPT_START=1 ;;
       -h | --help) OPT_HELP=1 ;;

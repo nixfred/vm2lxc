@@ -32,6 +32,7 @@ OPT_CTID=""        # convert: the container id (default: the next free one)
 OPT_MEMORY=""
 OPT_CORES=""
 OPT_HOSTNAME=""
+OPT_SIZE=""        # convert: RRD sizing preset (keep|recommended|lean; D8)
 OPT_PRIVILEGED=0  # convert: opt in to a privileged container (D5)
 OPT_START=0       # convert: start the container when done (the cutover)
 POSITIONAL=()
@@ -119,11 +120,12 @@ Options:
   --ctid N           convert: the container id to create (default: the next free id)
   --start            convert: start the container when done (the cutover)
   --privileged       convert: create a privileged container (default: unprivileged)
-  --memory MB        convert: container RAM (default: the VM's)
-  --cores N          convert: container cores (default: the VM's)
+  --memory MB        convert: container RAM (default: the VM's, or from --size)
+  --cores N          convert: container cores (default: the VM's, or from --size)
+  --size MODE        convert: RRD sizing preset: keep (default), recommended, or lean (D8; under 24h keeps VM size)
   --hostname NAME    convert: container hostname (default: the VM's name)
   --answers FILE     menu only: take every answer from FILE (key=value lines: action, vm, ct, ctid,
-                     hostname, memory, cores, privileged, start, continue) and ask nothing. It
+                     hostname, memory, cores, size, privileged, start, continue) and ask nothing. It
                      executes only with continue=yes in the file AND --yes on the command line
   --no-inspect       preflight and scan: do NOT look inside the disks, config checks only (nothing is
                      snapshotted or mounted). --dry-run does the same
