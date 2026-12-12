@@ -420,3 +420,39 @@ reval_setup() { # builds the plan the way cmd_inspect does, from a private copy 
   [ "$status" -eq 1 ]
   [[ $output == *"can no longer be read"* ]]
 }
+
+@test "inspect (fsfreeze): freezes before snapshot and thaws immediately after when qemu-guest-agent answers" {
+  seed_vm100
+  local fx="$BATS_TEST_TMPDIR/fx-agent"
+  cp -r "$FIXTURES/pve8" "$fx"
+  printf 'agent: 1\n' >>"$fx/qm-config-100.txt"
+  printf 'up\n' >"$FAKE_STATE/vm/100.agent"
+  VM2LXC_FIXTURE_DIR="$fx" go inspect 100 --yes
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ ! -e "$FAKE_STATE/vm/100.frozen" ]
+  grep -qx 'VMFSFREEZE 100' "$FAKE_STATE/events.log"
+  grep -qx 'VMFSTHAW 100' "$FAKE_STATE/events.log"
+  # Verify freeze happened before zfs snapshot and thaw happened after
+  local l_frz l_snap l_thaw
+  l_frz=$(grep -n '^qm guest cmd 100 fsfreeze-freeze$' "$FAKE_STATE/calls.log" | head -n1 | cut -d: -f1)
+  l_snap=$(grep -n '^zfs snapshot ' "$FAKE_STATE/calls.log" | head -n1 | cut -d: -f1)
+  l_thaw=$(grep -n '^qm guest cmd 100 fsfreeze-thaw$' "$FAKE_STATE/calls.log" | head -n1 | cut -d: -f1)
+  [ "$l_frz" -lt "$l_snap" ] && [ "$l_snap" -lt "$l_thaw" ]
+}
+
+@test "inspect (fsfreeze): if snapshot fails while frozen, teardown thaws so the VM is never left frozen; absent agent skips quietly" {
+  seed_vm100
+  local fx="$BATS_TEST_TMPDIR/fx-agent2"
+  cp -r "$FIXTURES/pve8" "$fx"
+  printf 'agent: 1\n' >>"$fx/qm-config-100.txt"
+  printf 'up\n' >"$FAKE_STATE/vm/100.agent"
+  FAKE_FAIL="zfs.snapshot:1" VM2LXC_FIXTURE_DIR="$fx" go inspect 100 --yes
+  [ "$status" -ne 0 ]
+  [ ! -e "$FAKE_STATE/vm/100.frozen" ]
+  grep -qx 'VMFSTHAW 100' "$FAKE_STATE/events.log"
+  # Now with agent absent/down: inspect still succeeds crash-consistent without error
+  rm -f "$FAKE_STATE/vm/100.agent"
+  rm -rf "$VM2LXC_STATE_DIR/runs/rtest01"
+  VM2LXC_FIXTURE_DIR="$fx" go inspect 100 --yes
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}

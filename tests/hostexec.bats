@@ -1232,3 +1232,21 @@ ST="/stage-placeholder"
   refused mountpoint -q "$(ct_root 901)/srv"
   refused mountpoint -q "$(ct_root 900)/../../etc"
 }
+
+@test "allowlist qm: --netN link_down and guest fsfreeze are bound to RUN_VMID only" {
+  conv_bind
+  run hc_qm set 100 --net0 virtio=BC:24:11:AA:BB:01,bridge=vmbr0,link_down=1
+  [ "$status" -eq 0 ]
+  refused qm set 101 --net0 virtio=BC:24:11:AA:BB:01,bridge=vmbr0,link_down=1
+  refused qm set 100 --net0 ';rm -rf /'
+  refused qm set 100 --memory 512
+  run hc_qm guest cmd 100 ping
+  [ "$status" -eq 0 ]
+  run hc_qm guest cmd 100 fsfreeze-freeze
+  [ "$status" -eq 0 ]
+  run hc_qm guest cmd 100 fsfreeze-thaw
+  [ "$status" -eq 0 ]
+  refused qm guest cmd 101 ping
+  refused qm guest cmd 100 shutdown
+  refused qm guest exec 100 -- id
+}

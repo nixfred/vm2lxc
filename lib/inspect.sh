@@ -227,6 +227,7 @@ inspect_overlay() {
   if [[ -z ${VM2LXC_PROGRESS_FILE:-} ]]; then # inside the menu the progress bar says it instead
     printf 'vm2lxc: looking inside VM %s (read-only snapshot, run %s) ...\n' "$vmid" "$run" >&2
   fi
+  inspect_wrap_fsfreeze "$vmid"
   run_apply >/dev/null || rc=$?
   if ((rc != 0)); then
     inspect_overlay_teardown "$run" || true
@@ -252,6 +253,28 @@ inspect_overlay() {
     return 1
   fi
   return 0
+}
+
+# inspect_wrap_fsfreeze <vmid>: when inspecting a running VM with qemu-guest-agent enabled, wrap the
+# snapshot step(s) in PLAN with vm-fsfreeze / vm-fsthaw so the snapshot is filesystem-consistent when
+# the agent responds (falling back quietly to crash-consistent otherwise).
+inspect_wrap_fsfreeze() {
+  local vmid=$1 ag kind last_snap=-1 i
+  local -a out=()
+  [[ $(vm_run_state "$vmid") == running ]] || return 0
+  ag=$(qmc_get agent)
+  [[ $ag =~ ^1(,|$) ]] || return 0
+  for i in "${!PLAN[@]}"; do
+    kind=${PLAN[$i]%%|*}
+    case $kind in zfs-snapshot | lvm-snapshot) last_snap=$i ;; esac
+  done
+  ((last_snap >= 0)) || return 0
+  out+=("vm-fsfreeze|$vmid")
+  for i in "${!PLAN[@]}"; do
+    out+=("${PLAN[$i]}")
+    if ((i == last_snap)); then out+=("vm-fsthaw|$vmid"); fi
+  done
+  PLAN=("${out[@]}")
 }
 
 cmd_inspect() {
@@ -297,6 +320,7 @@ cmd_inspect() {
   run_arm_traps
 
   printf '\nExecuting. Journal: %s\n' "$JOURNAL"
+  inspect_wrap_fsfreeze "$vmid"
   run_apply || die "$?" "the plan failed part-way (everything created so far is being torn down)"
 
   printf '\nMounted read-only:\n'

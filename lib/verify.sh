@@ -251,6 +251,19 @@ cmd_verify() {
     else
       verify_add pass vm-onboot "source VM $RUN_VMID has onboot=0 (will not auto-start beside container $ct)"
     fi
+    local nkey n_total=0 n_down=0
+    while IFS= read -r nkey; do
+      [[ -n $nkey ]] || continue
+      n_total=$((n_total + 1))
+      if [[ ",${QMC[$nkey]:-}," == *",link_down=1,"* ]]; then n_down=$((n_down + 1)); fi
+    done < <(qmc_keys '^net[0-9]+$')
+    if ((n_total > 0)); then
+      if ((n_down == n_total)); then
+        verify_add pass vm-link "source VM $RUN_VMID NIC(s) held link_down=1 ($n_down/$n_total safe against accidental MAC collision)"
+      else
+        verify_add info vm-link "source VM $RUN_VMID has $((n_total - n_down))/$n_total NIC(s) without link_down=1 (keep VM stopped during soak)"
+      fi
+    fi
   else
     verify_add info vm-onboot "source VM $RUN_VMID config could not be read for parity checks"
   fi

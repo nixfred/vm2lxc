@@ -130,7 +130,7 @@ journal() { cat "$VM2LXC_STATE_DIR/runs/rtest01/journal"; }
   for ((n = 1; n <= JL_N; n++)); do
     kind=${JL_KIND[$n]}
     case $kind in
-      vm-stop | ct-create) [ "${JL_STATE[$n]}" = KEPT ] || { echo "step $n $kind is ${JL_STATE[$n]}"; return 1; } ;;
+      vm-stop | vm-link | ct-create) [ "${JL_STATE[$n]}" = KEPT ] || { echo "step $n $kind is ${JL_STATE[$n]}"; return 1; } ;;
       *) [ "${JL_STATE[$n]}" = UNDONE ] || { echo "step $n $kind is ${JL_STATE[$n]}"; return 1; } ;;
     esac
   done
@@ -983,4 +983,16 @@ EOF
   QMC=([name]=glob-vm [tags]='*;prod;web-*')
   conv_tags_and_desc 100 rtest01
   [ "$CONV_TAGS" = "vm2lxc;vm2lxc-rtest01;prod;web--" ]
+}
+
+@test "convert (vm-link): holds source VM NIC link_down=1 during soak and undo restores the exact original net0" {
+  seed_vm100
+  go convert 100 --ctid "$CT" --yes
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ -f "$FAKE_STATE/vm/100.net0" ]
+  [[ $(cat "$FAKE_STATE/vm/100.net0") == *"link_down=1"* ]]
+  go undo "$CT" --yes
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ $(cat "$FAKE_STATE/vm/100.net0") != *"link_down=1"* ]]
+  [[ $(cat "$FAKE_STATE/vm/100.net0") == "virtio=BC:24:11:AA:BB:64,bridge=vmbr0,firewall=1" ]]
 }

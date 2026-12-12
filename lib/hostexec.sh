@@ -285,8 +285,15 @@ hc_losetup() {
 # Every one of them is bound to the VM or container of THIS run (RUN_VMID, CT_ID, RUN_ID): a command
 # naming any other VM or container, or any other path, is refused before it runs.
 
-hc_qm() { # qm status|start <vmid>  |  shutdown <vmid> --timeout N  |  set <vmid> --onboot 0|1
+hc_qm() { # qm status|start <vmid>  |  shutdown <vmid> --timeout N  |  set <vmid> --onboot 0|1|--netN <spec>  |  guest cmd <vmid> ping|fsfreeze-freeze|fsfreeze-thaw
   local sub=${1:-} id=${2:-}
+  if [[ $sub == guest ]]; then
+    if [[ $# -eq 4 && $2 == cmd && $3 =~ ^[0-9]+$ && $3 == "${RUN_VMID:-x}" && ($4 == ping || $4 == fsfreeze-freeze || $4 == fsfreeze-thaw) ]]; then
+      return 0
+    fi
+    refuse "qm guest: only 'qm guest cmd <vmid> ping|fsfreeze-freeze|fsfreeze-thaw'"
+    return
+  fi
   [[ $id =~ ^[0-9]+$ && $id == "${RUN_VMID:-x}" ]] || {
     refuse "qm: '$id' is not the VM of this run"
     return
@@ -294,7 +301,13 @@ hc_qm() { # qm status|start <vmid>  |  shutdown <vmid> --timeout N  |  set <vmid
   case $sub in
     status | start) [[ $# -eq 2 ]] || refuse "qm $sub: unexpected arguments" ;;
     shutdown) [[ $# -eq 4 && $3 == --timeout && $4 =~ ^[0-9]{1,3}$ ]] || refuse "qm shutdown: only '--timeout N'" ;;
-    set) [[ $# -eq 4 && $3 == --onboot && $4 =~ ^[01]$ ]] || refuse "qm set: only '--onboot 0|1'" ;;
+    set)
+      if [[ $# -eq 4 && $3 == --onboot && $4 =~ ^[01]$ ]] ||
+        [[ $# -eq 4 && $3 =~ ^--net[0-9]+$ && $4 =~ ^[A-Za-z0-9_=:,./-]+$ && $4 != -* ]]; then
+        return 0
+      fi
+      refuse "qm set: only '--onboot 0|1' or '--netN <spec>'"
+      ;;
     *) refuse "qm $sub: not on the allowlist" ;;
   esac
 }
@@ -1243,6 +1256,47 @@ act_undo_vm_onboot() {
   [[ $2 == 1 ]] || return 0
   host_cmd qm set "$1" --onboot 1
 }
+
+# Hold the source VM's NIC link down during the soak window so an accidental `qm start` cannot
+# collide on the network or steal Tailscale identity; undo restores the exact original netN value.
+act_do_vm_link() { # <vmid> <netN> <orig-spec>
+  local vmid=$1 nkey=$2 orig=$3 down
+  if [[ ",$orig," == *",link_down=1,"* ]]; then return 0; fi
+  if [[ ",$orig," == *",link_down=0,"* ]]; then
+    down=${orig/link_down=0/link_down=1}
+  else
+    down="$orig,link_down=1"
+  fi
+  host_cmd qm set "$vmid" "--$nkey" "$down"
+}
+act_undo_vm_link() { # <vmid> <netN> <orig-spec>
+  host_cmd qm set "$1" "--$2" "$3"
+}
+
+# Guest-agent fsfreeze/fsthaw around live `inspect` snapshots when qemu-guest-agent answers ping.
+# Skips quietly when the agent is absent or does not support fsfreeze; undo always thaws safely.
+VM_FSFROZEN=0
+act_do_vm_fsfreeze() { # <vmid>
+  VM_FSFROZEN=0
+  if host_cmd qm guest cmd "$1" ping >/dev/null 2>&1 &&
+    host_cmd qm guest cmd "$1" fsfreeze-freeze >/dev/null 2>&1; then
+    VM_FSFROZEN=1
+  fi
+  return 0
+}
+act_undo_vm_fsfreeze() { # <vmid>: idempotent thaw safety net on error/signal/cleanup
+  host_cmd qm guest cmd "$1" fsfreeze-thaw >/dev/null 2>&1 || true
+  VM_FSFROZEN=0
+  return 0
+}
+act_do_vm_fsthaw() { # <vmid>
+  if ((VM_FSFROZEN)); then
+    host_cmd qm guest cmd "$1" fsfreeze-thaw >/dev/null 2>&1 || true
+    VM_FSFROZEN=0
+  fi
+  return 0
+}
+act_undo_vm_fsthaw() { return 0; }
 
 act_do_stage_dir() { # <dir>: root-only (0700) so staged rootfs archives are never world-traversable
   local old_umask rc=0

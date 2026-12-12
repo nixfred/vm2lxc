@@ -25,7 +25,7 @@
 # (undo) start and `onboot 1`.
 
 # the steps that stay after a successful conversion
-CONV_KEPT_KINDS=" vm-stop vm-onboot ct-create ct-start "
+CONV_KEPT_KINDS=" vm-stop vm-onboot vm-link ct-create ct-start "
 
 CONV_CTID="" CONV_HOSTNAME="" CONV_MEM="" CONV_CORES="" CONV_PRIV=0 CONV_MAPBASE=100000
 CONV_NICS=()  # "netN|bridge|mac|tag|firewall"
@@ -331,12 +331,19 @@ conv_tags_and_desc() {
 
 # conv_phase_a_plan <vmid> <was-running>: PLAN = the VM steps, then the snapshot layer's steps (already in PLAN)
 conv_phase_a_plan() {
-  local vmid=$1 was=$2 old
+  local vmid=$1 was=$2 old nkey nval
   local -a snap=("${PLAN[@]}")
   old=$(qmc_get onboot 0)
   [[ $old == 1 ]] || old=0
   PLAN=("vm-stop|$vmid|$was|$CONV_CTID")
   if [[ $old == 1 ]]; then PLAN+=("vm-onboot|$vmid|$old"); fi
+  while IFS= read -r nkey; do
+    [[ -n $nkey ]] || continue
+    nval=${QMC[$nkey]:-}
+    if [[ -n $nval && ",$nval," != *",link_down=1,"* ]]; then
+      PLAN+=("vm-link|$vmid|$nkey|$nval")
+    fi
+  done < <(qmc_keys '^net[0-9]+$')
   PLAN+=("${snap[@]}")
 }
 

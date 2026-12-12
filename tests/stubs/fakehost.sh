@@ -434,9 +434,36 @@ case $name in
         ;;
       set)
         maybe_fail qm.set
-        [[ $3 == --onboot && $4 =~ ^[01]$ ]] || exit 2
-        echo "$4" >"$S/vm/$id.onboot"
-        echo "VMONBOOT $id $4" >>"$S/events.log"
+        if [[ $3 == --onboot && $4 =~ ^[01]$ ]]; then
+          echo "$4" >"$S/vm/$id.onboot"
+          echo "VMONBOOT $id $4" >>"$S/events.log"
+        elif [[ $3 =~ ^--net[0-9]+$ && -n ${4:-} ]]; then
+          echo "$4" >"$S/vm/$id.${3#--}"
+          echo "VMLINK $id ${3#--} $4" >>"$S/events.log"
+        else
+          exit 2
+        fi
+        ;;
+      guest)
+        # qm guest cmd <id> ping|fsfreeze-freeze|fsfreeze-thaw
+        [[ $2 == cmd && -n ${3:-} && -n ${4:-} ]] || exit 2
+        id=$3
+        maybe_fail "qm.guest.$4"
+        [[ -f "$S/vm/$id.agent" && $(cat "$S/vm/$id.agent") == up ]] || exit 1
+        case $4 in
+          ping) echo "{}" ;;
+          fsfreeze-freeze)
+            echo frozen >"$S/vm/$id.frozen"
+            echo "VMFSFREEZE $id" >>"$S/events.log"
+            echo "1"
+            ;;
+          fsfreeze-thaw)
+            rm -f "$S/vm/$id.frozen"
+            echo "VMFSTHAW $id" >>"$S/events.log"
+            echo "1"
+            ;;
+          *) exit 2 ;;
+        esac
         ;;
       *) exit 2 ;;
     esac

@@ -708,7 +708,7 @@ af() { # <name>: an answers file from stdin
   [ "$status" -eq 0 ]
   [ "$(cut -f2 "$p" | sort -u | tr '\n' ' ')" = "undo " ]
   # exactly the steps undo performs, counted 1 of 2 and 2 of 2 (not by their position in the journal)
-  [ "$(awk -F'\t' '{ printf "%s/%s:%s ", $3, $4, $5 }' "$p")" = "1/2:ct-create 2/2:vm-stop " ]
+  [ "$(awk -F'\t' '{ printf "%s/%s:%s ", $3, $4, $5 }' "$p")" = "1/3:ct-create 2/3:vm-link 3/3:vm-stop " ]
 }
 
 @test "without VM2LXC_PROGRESS_FILE the engine behaves exactly as before" {

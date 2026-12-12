@@ -1,6 +1,6 @@
 # vm2lxc status
 
-Updated 2026-12-10 (Larry:Prime). Local repo `main`; remotes `forgejo` (private), `nas`, and `origin` = GitHub (**public** since 2026-11-17).
+Updated 2026-12-12 (Larry:Prime). Local repo `main`; remotes `forgejo` (private), `nas`, and `origin` = GitHub (**public** since 2026-11-17).
 Front page: `README.md`. Designs: `docs/snapshot-layer.html` (rails R1-R21, R40), `docs/convert.html` (rails R22-R29, R39, R41-R43), `docs/menu.html` (rails R30-R38).
 
 ## TL;DR
@@ -13,7 +13,11 @@ Front page: `README.md`. Designs: `docs/snapshot-layer.html` (rails R1-R21, R40)
   - **Staging free-space guard (Rail R42)**: checks mounted guest usage vs available space under `/var/tmp/vm2lxc` (used + 10% + 128 MiB reserve) BEFORE writing a byte of archive. Fake host only.
   - **RRD sizing choices (Decision D8)**: `--size keep|recommended|lean` on `convert`, `size=` in `--answers`, and one-screen `Sizing (RRD)` preset in `menu_convert_hub` (<24h keeps VM size). Fake host only.
   - **Machine-readable `--json`**, **soak-period dashboard (`vm2lxc status [--soak-days N]`, D10)**, and **post-conversion audit (`vm2lxc verify <ct>`, D12 / Rail R43)** with critical dual-run conflict detection and exact-argv allowlisted read-only `pct exec` probes. Fake host only.
-- **535 tests pass, 0 failed, 1 skipped on larry** (no `strace` here; 0 skipped where installed), `shellcheck` clean, `gitleaks` clean. Every new bugfix and safety rail (R41-R43 + R35 + audit fixes) was mutation-tested: **15/15 mutants killed** (after strengthening R35 `ui_spawn`).
+- **2026-12-12 Grok Build review & hardening pass (commit `130e032` + follow-up)**:
+  - Triaged 10 findings from Grok Build (`grok-4.7-build-fast`): 7 Adopted, 2 Adapted, 1 Rejected (false positive on `[[ -L ... ]]`).
+  - Fixed all 9 real defects: refuse duplicate conversion of a VM with an open journal + cross-run `act_undo_vm_stop` guard; `umask 077` on staging dirs (`0700`), `rootfs.tar` (`0600`), and mount dirs; removed dead `tailscale` probe from `hc_pct_exec`/`ct_probe`; extended `SED_FSTAB_EXPR` to comment out network/shared mounts (`nfs`, `cifs`, `virtiofs`, `_netdev`); added `PARTUUID`/`PARTLABEL` + `/boot/` normalization to `conv_fstab_mountpoint`; filtered virtual/VLAN NICs in `conv_guest_ifnames`; added `norecovery` to `btrfs` read-only mounts; made `conv_check_stage_space` fail closed; fixed tag globbing in `conv_tags_and_desc`.
+  - Shipped two safety features: **soak NIC isolation (`vm-link`)** holds source VM NICs `link_down=1` during soak (restored on `undo`, checked in `verify`); **guest-agent `fsfreeze`/`fsthaw`** wraps live `inspect` snapshots when `qemu-guest-agent` answers `ping` (always thawed on error/signal, quiet fallback when absent). Fake host only.
+- **548 tests pass, 0 failed, 1 skipped** (no `strace` on dev host; 0 skipped where installed), `shellcheck` clean.
 - **Run for real** on a Proxmox VE 9.2.28 host (LVM-thin, 2026-11-17) against the four disposable test VMs 600-603, each converted into a container and undone again: Debian 12 cloud image, a two-disk Debian, Alpine, Ubuntu 24.04 with Tailscale.
 - **ZFS and the 2026-11-18 / 2026-12-10 features (R39-R43, D7/D8/D10/D12, `--json`) have NOT yet run on real hardware**: fake/unit tested only.
 - Grok 4.7 produced no review in four attempts (below); an independent fresh-context box review replaced it.
