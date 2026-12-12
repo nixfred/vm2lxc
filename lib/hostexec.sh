@@ -117,8 +117,9 @@ RE_OSTYPE='^(unmanaged|debian|ubuntu|devuan|alpine|archlinux|fedora|centos|opens
 # `match:` is only deleted together with a `macaddress:` line directly under it; nothing else is touched.
 SED_NETPLAN_EXPR='/^[[:space:]]*match:[[:space:]]*$/{N;/\n[[:space:]]*macaddress:[[:space:]]*['"'"'"]?[0-9A-Fa-f:]+['"'"'"]?[[:space:]]*$/d};/^[[:space:]]*set-name:[[:space:]]*['"'"'"]?[A-Za-z0-9_.-]+['"'"'"]?[[:space:]]*$/d'
 
-# The one fstab edit: comment out the lines that name the VM's disks. Everything else is untouched.
-SED_FSTAB_EXPR='/^[[:space:]]*(#|$)/!{/^[[:space:]]*(UUID=|LABEL=|PARTUUID=|PARTLABEL=|\/dev\/)/s/^/#vm2lxc# /}'
+# The one fstab edit: comment out the lines that name the VM's disks or network/shared-folder mounts
+# (matching guest_check_fstab_netmounts). Virtual filesystems (tmpfs, proc, sysfs, devpts) are untouched.
+SED_FSTAB_EXPR='/^[[:space:]]*(#|$)/!{/^[[:space:]]*(UUID=|LABEL=|PARTUUID=|PARTLABEL=|\/dev\/)/s/^/#vm2lxc# /;/^[[:space:]]*[^#[:space:]][^[:space:]]*[[:space:]]+[^[:space:]]+[[:space:]]+(nfs4?|cifs|smb3|smbfs|glusterfs|ceph|fuse\.[^[:space:]]+|9p|virtiofs|davfs)([[:space:]]|$)/s/^/#vm2lxc# /;/^[[:space:]]*[^#[:space:]][^[:space:]]*[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]*_netdev/s/^/#vm2lxc# /}'
 
 RE_RUN_ROOT='^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$'
 hc_under_runroot() {
@@ -315,6 +316,7 @@ hc_pct() { # pct status|config|mount|unmount|start|stop <ct>  |  shutdown <ct> -
 }
 
 # Rail R43: read-only verification probes inside OUR converted container. Exact argc + argv match, zero user args.
+# Note: verify only runs against a container the operator has already chosen to boot (`pct start`).
 hc_pct_exec() {
   shift 2 # 'exec' and already-validated CT_ID
   [[ ${1:-} == -- ]] || {
@@ -329,8 +331,7 @@ hc_pct_exec() {
     [[ $# -eq 4 && $1 == ip && $2 == route && $3 == show && $4 == default ]] ||
     [[ $# -eq 2 && $1 == df && $2 == -hP ]] ||
     [[ $# -eq 2 && $1 == ss && $2 == -tuln ]] ||
-    [[ $# -eq 3 && $1 == test && $2 == -c && $3 == /dev/net/tun ]] ||
-    [[ $# -eq 3 && $1 == tailscale && $2 == status && $3 == --json ]]; then
+    [[ $# -eq 3 && $1 == test && $2 == -c && $3 == /dev/net/tun ]]; then
     return 0
   fi
   refuse "pct exec: command '$*' is not on the read-only verification allowlist (R43)"
@@ -397,10 +398,10 @@ hc_tar() {
   refuse "tar: only the staged create form and the verified extract form (got: $*)"
 }
 
-# blkid -s UUID|LABEL -o value <one of our devices>: reads the filesystem id of a mounted clone
+# blkid -s UUID|LABEL|PARTUUID|PARTLABEL -o value <one of our devices>: reads the filesystem/partition id of a mounted clone
 hc_blkid() {
-  if [[ $# -ne 5 || $1 != -s || ! ($2 == UUID || $2 == LABEL) || $3 != -o || $4 != value ]]; then
-    refuse "blkid: only 'blkid -s UUID|LABEL -o value <device>'"
+  if [[ $# -ne 5 || $1 != -s || ! ($2 == UUID || $2 == LABEL || $2 == PARTUUID || $2 == PARTLABEL) || $3 != -o || $4 != value ]]; then
+    refuse "blkid: only 'blkid -s UUID|LABEL|PARTUUID|PARTLABEL -o value <device>'"
     return
   fi
   if [[ $5 == *..* ]] || ! { [[ $5 =~ $RE_DEV_OURS ]] || loop_is_ours "$5" || zd_is_ours "$5"; }; then
@@ -739,6 +740,27 @@ runs_committed() {
   shopt -u nullglob
 }
 
+# vm_open_conversions <vmid> [exclude-run]: prints "<run>|<ctid>" for every open committed conversion of <vmid>.
+# Reads journals directly without clobbering the caller's RUN_ID / CT_ID / JL_* state.
+vm_open_conversions() {
+  local want_vm=$1 excl=${2:-} r jf j_vm j_ct _a _b _c
+  while IFS= read -r r; do
+    [[ -n $r && $r != "$excl" ]] || continue
+    jf="$(state_dir)/runs/$r/journal"
+    [[ -f $jf ]] || continue
+    j_vm="" j_ct=""
+    while IFS=$'\t' read -r _a _b _c _; do
+      case $_a in
+        RUN) j_vm=$_c ;;
+        CT) j_ct=$_b ;;
+      esac
+    done <"$jf"
+    if [[ $j_vm == "$want_vm" ]]; then
+      printf '%s|%s\n' "$r" "$j_ct"
+    fi
+  done < <(runs_committed)
+}
+
 # --- the menu's scratch directory (R36) ------------------------------------------------------------------------
 # The menu keeps its plans, logs and progress file in a private directory. Making and removing it is the one thing
 # the menu does that is not a read, so it lives here with the other audited changes, not in the menu's own files.
@@ -785,7 +807,7 @@ mount_opts_for() { # fstype -> options on stdout, rc 1 if we do not mount it
   case $1 in
     ext2 | ext3 | ext4) printf 'ro,noload,nodev,nosuid,noexec' ;;
     xfs) printf 'ro,norecovery,nouuid,nodev,nosuid,noexec' ;;
-    btrfs) printf 'ro,nodev,nosuid,noexec' ;;
+    btrfs) printf 'ro,norecovery,nodev,nosuid,noexec' ;;
     *) return 1 ;;
   esac
 }
@@ -954,7 +976,11 @@ act_do_mount_disk() { # <device> <key> <target>
     }
     seq=$LAST_SEQ
     rc=0
+    local old_umask
+    old_umask=$(umask)
+    umask 077
     host_cmd mkdir -p "$mnt" || rc=$?
+    umask "$old_umask"
     if ((rc == 0)); then host_cmd mount -o "$opts" -t "$fstype" "$name" "$mnt" || rc=$?; fi
     if ((rc != 0)); then
       journal_mark "$seq" FAILED || true
@@ -1167,7 +1193,6 @@ ct_probe() {
     df) host_cmd pct exec "$ct" -- df -hP ;;
     ss-ports) host_cmd pct exec "$ct" -- ss -tuln ;;
     tun-dev) host_cmd pct exec "$ct" -- test -c /dev/net/tun ;;
-    tailscale) host_cmd pct exec "$ct" -- tailscale status --json ;;
     *) refuse "ct_probe: unknown probe '$key'" ;;
   esac
 }
@@ -1185,7 +1210,7 @@ act_do_vm_stop() { # <vmid> <was-running 0|1> <ctid>: stop-and-copy (D2): the sn
   fi
 }
 act_undo_vm_stop() {
-  local vmid=$1 was=$2 ctid=${3:-} st cs
+  local vmid=$1 was=$2 ctid=${3:-} st cs other_run other_ct
   [[ $was == 1 ]] || return 0
   # Never start the VM while its container runs: that would be two live copies of one machine
   # (one MAC, one IP, and possibly one Tailscale identity).
@@ -1196,6 +1221,15 @@ act_undo_vm_stop() {
       return
     fi
   fi
+  # Also refuse if another open conversion of the same VM still has a running container.
+  while IFS='|' read -r other_run other_ct; do
+    [[ -n $other_ct ]] || continue
+    cs=$(CT_ID=$other_ct ct_state "$other_ct") || return $?
+    if [[ $cs == running ]]; then
+      refuse "another converted container ($other_ct, run $other_run) for VM $vmid is running: the VM will not be started while it does"
+      return
+    fi
+  done < <(vm_open_conversions "$vmid" "${RUN_ID:-}")
   st=$(vm_status "$vmid") || return $?
   [[ $st == stopped ]] || return 0
   host_cmd qm start "$vmid"
@@ -1210,15 +1244,27 @@ act_undo_vm_onboot() {
   host_cmd qm set "$1" --onboot 1
 }
 
-act_do_stage_dir() { host_cmd mkdir -p "$1"; } # <dir>
+act_do_stage_dir() { # <dir>: root-only (0700) so staged rootfs archives are never world-traversable
+  local old_umask rc=0
+  old_umask=$(umask)
+  umask 077
+  host_cmd mkdir -p "$1" || rc=$?
+  umask "$old_umask"
+  return "$rc"
+}
 act_undo_stage_dir() {
   [[ -d $1 ]] || return 0
   host_cmd rmdir "$1" || return $?
   host_cmd rmdir "$(stage_root)" 2>/dev/null || true
 }
 
-act_do_tar_create() { # <mounted guest filesystem> <staged tarball>
-  host_cmd tar --numeric-owner --xattrs --acls --one-file-system -cpf "$2" -C "$1" .
+act_do_tar_create() { # <mounted guest filesystem> <staged tarball>: mode 0600 so guest secrets are never world-readable
+  local old_umask rc=0
+  old_umask=$(umask)
+  umask 077
+  host_cmd tar --numeric-owner --xattrs --acls --one-file-system -cpf "$2" -C "$1" . || rc=$?
+  umask "$old_umask"
+  return "$rc"
 }
 act_undo_tar_create() {
   [[ -e $2 || -L $2 ]] || return 0

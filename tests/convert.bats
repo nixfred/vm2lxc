@@ -899,3 +899,88 @@ go102() { # <fixture dir> <args...>
   [ "$status" -eq 64 ]
   [[ $output == *"--size must be keep, recommended or lean"* ]]
 }
+
+# --- Grok Build review fixes (2026-12-12) -----------------------------------------------------------------------------
+
+@test "convert: refuses a second conversion of the same VM while an earlier conversion is still open" {
+  seed_vm100
+  go convert 100 --ctid "$CT" --yes
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  VM2LXC_RUN_ID=rtest02 go convert 100 --ctid 901 --yes
+  [ "$status" -eq 77 ] || { echo "status $status: $output"; return 1; }
+  [[ $output == *"VM 100 already has an open conversion (CT 900, run rtest01)"* ]]
+  [ ! -e "$FAKE_STATE/ct/901/conf" ]
+}
+
+@test "convert: fstab edit comments out network and _netdev mounts while leaving tmpfs untouched" {
+  seed_vm100
+  local fstab="$FAKE_STATE/guest/$(fake_enc "$CD0-part1")/etc/fstab"
+  cat >>"$fstab" <<'EOF'
+nas:/export/media /mnt/media nfs4 defaults 0 0
+//nas/share /mnt/smb cifs credentials=/etc/smb,rw 0 0
+hostshare /mnt/9p virtiofs defaults 0 0
+custom-src /mnt/net customfs defaults,_netdev 0 0
+tmpfs /tmp tmpfs nosuid,nodev 0 0
+EOF
+  go convert 100 --ctid "$CT" --yes
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  local ctfstab="$(ct_root_dir)/etc/fstab"
+  grep -qx '#vm2lxc# nas:/export/media /mnt/media nfs4 defaults 0 0' "$ctfstab"
+  grep -qx '#vm2lxc# //nas/share /mnt/smb cifs credentials=/etc/smb,rw 0 0' "$ctfstab"
+  grep -qx '#vm2lxc# hostshare /mnt/9p virtiofs defaults 0 0' "$ctfstab"
+  grep -qx '#vm2lxc# custom-src /mnt/net customfs defaults,_netdev 0 0' "$ctfstab"
+  grep -qx 'tmpfs /tmp tmpfs nosuid,nodev 0 0' "$ctfstab"
+}
+
+@test "conv_fstab_mountpoint: matches PARTUUID, PARTLABEL, by-partuuid, by-partlabel, and strips trailing slash on /boot/" {
+  source "$REPO_ROOT/lib/guestfs.sh"
+  source "$REPO_ROOT/lib/convert.sh"
+  local g="$BATS_TEST_TMPDIR/g_part"
+  mkdir -p "$g/etc"
+  cat >"$g/etc/fstab" <<'EOF'
+PARTUUID=pu-1 /home ext4 defaults 0 2
+/dev/disk/by-partlabel/data-lbl /srv/data ext4 defaults 0 2
+UUID=b-1 /boot/ ext4 defaults 0 2
+EOF
+  [ "$(conv_fstab_mountpoint "$g" "" "" "pu-1" "")" = "/home" ]
+  [ "$(conv_fstab_mountpoint "$g" "" "" "" "data-lbl")" = "/srv/data" ]
+  [ "$(conv_fstab_mountpoint "$g" "b-1" "")" = "/boot" ]
+}
+
+@test "conv_guest_ifnames: skips virtual bridges, VPNs, and VLAN subinterfaces" {
+  source "$REPO_ROOT/lib/guestfs.sh"
+  source "$REPO_ROOT/lib/convert.sh"
+  local g="$BATS_TEST_TMPDIR/g_nic"
+  mkdir -p "$g/etc/network"
+  cat >"$g/etc/network/interfaces" <<'EOF'
+auto lo docker0 br0 virbr0 wg0 tailscale0 eth0.100 ens18
+iface docker0 inet static
+iface br0 inet manual
+iface eth0.100 inet static
+iface ens18 inet dhcp
+iface eth1 inet dhcp
+EOF
+  [ "$(conv_guest_ifnames "$g" | tr '\n' ' ')" = "ens18 eth1 " ]
+}
+
+@test "conv_check_stage_space: fails closed when used or available space cannot be measured" {
+  source "$REPO_ROOT/lib/common.sh"
+  source "$REPO_ROOT/lib/pve.sh"
+  source "$REPO_ROOT/lib/convert.sh"
+  conv_fs_used_kb() { printf 'not-a-number'; }
+  run conv_check_stage_space /var/tmp /nonexistent
+  [ "$status" -eq 1 ]
+  conv_fs_used_kb() { printf '100'; }
+  conv_dir_avail_kb() { printf ''; }
+  run conv_check_stage_space /var/tmp /nonexistent
+  [ "$status" -eq 1 ]
+}
+
+@test "conv_tags_and_desc: VM tags containing globs are not pathname-expanded" {
+  source "$REPO_ROOT/lib/common.sh"
+  source "$REPO_ROOT/lib/qmconf.sh"
+  source "$REPO_ROOT/lib/convert.sh"
+  QMC=([name]=glob-vm [tags]='*;prod;web-*')
+  conv_tags_and_desc 100 rtest01
+  [ "$CONV_TAGS" = "vm2lxc;vm2lxc-rtest01;prod;web--" ]
+}

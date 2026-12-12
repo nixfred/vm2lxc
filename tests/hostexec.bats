@@ -308,7 +308,7 @@ refused() { # <host_cmd args...>: must refuse with 77 and never reach the fake t
   seed_lsblk_dev "$CD0" "$CD0" "$CD0-part1 btrfs"
   journal_new 100 "$RUN"
   run_apply
-  [[ $(fake_mounts) == *"|btrfs|ro,nodev,nosuid,noexec" ]]
+  [[ $(fake_mounts) == *"|btrfs|ro,norecovery,nodev,nosuid,noexec" ]]
   [[ ${MOUNT_NOTES[0]} == *"btrfs"*"default subvolume"* ]]
   run_teardown "$RUN"
   assert_nothing_left
@@ -1169,10 +1169,14 @@ ST="/stage-placeholder"
   refused lxc-usernsexec -m u:0:100000:65536 -m g:0:100000:65536 touch "$ct/etc/x"
 }
 
-@test "allowlist blkid: only the filesystem id of one of our own devices" {
+@test "allowlist blkid: only the filesystem/partition id of one of our own devices" {
   conv_bind
   OURS_LOOPS=(/dev/loop3)
   run hc_blkid -s UUID -o value /dev/loop3
+  [ "$status" -eq 0 ]
+  run hc_blkid -s PARTUUID -o value /dev/loop3
+  [ "$status" -eq 0 ]
+  run hc_blkid -s PARTLABEL -o value /dev/loop3
   [ "$status" -eq 0 ]
   refused blkid -s UUID -o value /dev/sda1
   refused blkid -s UUID -o value /dev/loop9
@@ -1181,6 +1185,42 @@ ST="/stage-placeholder"
   refused blkid -p /dev/loop3
   refused blkid -s UUID -o value
   refused blkid /dev/loop3
+}
+
+@test "allowlist pct exec: dead tailscale probe is refused (R43)" {
+  conv_bind
+  refused pct exec 900 -- tailscale status --json
+}
+
+@test "stage dir and rootfs tarball are created mode 0700/0600 (never world-readable)" {
+  conv_bind
+  local stage="$VM2LXC_STAGE_ROOT/$RUN" src="$VM2LXC_RUN_ROOT/$RUN/scsi0/p1"
+  mkdir -p "$src"
+  printf 'secret\n' >"$src/shadow"
+  chmod 0640 "$src/shadow"
+  umask 022
+  act_do_stage_dir "$stage"
+  [ "$(stat -c '%a' "$stage")" = "700" ]
+  act_do_tar_create "$src" "$stage/rootfs.tar"
+  [ "$(stat -c '%a' "$stage/rootfs.tar")" = "600" ]
+  act_undo_tar_create "$src" "$stage/rootfs.tar"
+  act_undo_stage_dir "$stage"
+}
+
+@test "act_undo_vm_stop: refuses to start VM when another open conversion of the same VM is running" {
+  conv_bind
+  printf 'stopped\n' >"$FAKE_STATE/vm/100.state"
+  mkdir -p "$FAKE_STATE/ct/900" "$FAKE_STATE/ct/901"
+  : >"$FAKE_STATE/ct/900/conf"
+  : >"$FAKE_STATE/ct/901/conf"
+  printf 'stopped\n' >"$FAKE_STATE/ct/900/state"
+  printf 'running\n' >"$FAKE_STATE/ct/901/state"
+  mkdir -p "$VM2LXC_STATE_DIR/runs/r-other"
+  printf '# vm2lxc journal v1\nRUN\tr-other\t100\t1700000000\nCT\t901\nCOMMITTED\n' >"$VM2LXC_STATE_DIR/runs/r-other/journal"
+  run act_undo_vm_stop 100 1 900
+  [ "$status" -eq 77 ]
+  [[ $output == *"another converted container (901, run r-other) for VM 100 is running"* ]]
+  [ "$(cat "$FAKE_STATE/vm/100.state")" = "stopped" ]
 }
 
 @test "allowlist mountpoint: a mount point inside OUR container is allowed to be tested, nothing else outside the run root" {

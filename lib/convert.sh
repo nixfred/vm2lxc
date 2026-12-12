@@ -100,7 +100,12 @@ conv_guest_ifnames() {
         toks=("${BASH_REMATCH[1]}")
       fi
       for name in "${toks[@]}"; do
-        [[ $name =~ ^[A-Za-z0-9_.-]+$ && $name != lo && $name != *:* && ${#name} -le 15 && $seen != *" $name "* ]] || continue
+        [[ $name =~ ^[A-Za-z0-9_.-]+$ && $name != lo && $name != *:* && $name != *.* && ${#name} -le 15 && $seen != *" $name "* ]] || continue
+        case $name in
+          docker* | br* | virbr* | veth* | wg* | tailscale* | tun* | tap* | bond* | dummy* | sit* | gre* | lxc* | vmbr* | zt* | cni* | flannel* | cali* | kube*)
+            continue
+            ;;
+        esac
         seen+="$name "
         printf '%s\n' "$name"
       done
@@ -118,16 +123,19 @@ conv_netplan_mac_match() {
   return 1
 }
 
-# conv_fstab_mountpoint <root> <uuid> <label>: where the guest's fstab mounts the filesystem with that id
+# conv_fstab_mountpoint <root> <uuid> <label> [partuuid] [partlabel]: where the guest's fstab mounts the filesystem with that id
 conv_fstab_mountpoint() {
-  local root=$1 uuid=$2 label=$3 line dev mp fs _rest
+  local root=$1 uuid=$2 label=$3 partuuid=${4:-} partlabel=${5:-} line dev mp fs _rest
   gfs_is_file "$root" /etc/fstab || return 1
   while IFS= read -r line; do
     line=${line%%#*}
     read -r dev mp fs _rest <<<"$line"
     [[ -n $dev && -n $mp && -n $fs ]] || continue
     if [[ -n $uuid && ($dev == "UUID=$uuid" || $dev == "/dev/disk/by-uuid/$uuid") ]] ||
-      [[ -n $label && ($dev == "LABEL=$label" || $dev == "/dev/disk/by-label/$label") ]]; then
+      [[ -n $label && ($dev == "LABEL=$label" || $dev == "/dev/disk/by-label/$label") ]] ||
+      [[ -n $partuuid && ($dev == "PARTUUID=$partuuid" || $dev == "/dev/disk/by-partuuid/$partuuid") ]] ||
+      [[ -n $partlabel && ($dev == "PARTLABEL=$partlabel" || $dev == "/dev/disk/by-partlabel/$partlabel") ]]; then
+      [[ $mp != / ]] && mp=${mp%/}
       [[ $mp =~ ^/[A-Za-z0-9_./-]*$ && $mp != *..* && $mp != / ]] || return 1
       printf '%s' "$mp"
       return 0
@@ -136,13 +144,17 @@ conv_fstab_mountpoint() {
   return 1
 }
 
-# conv_fs_ids <device>: sets CONV_UUID and CONV_LABEL (empty when unknown) for a mounted clone
+# conv_fs_ids <device>: sets CONV_UUID, CONV_LABEL, CONV_PARTUUID, CONV_PARTLABEL (empty when unknown) for a mounted clone
 conv_fs_ids() {
-  CONV_UUID="" CONV_LABEL=""
+  CONV_UUID="" CONV_LABEL="" CONV_PARTUUID="" CONV_PARTLABEL=""
   CONV_UUID=$(host_cmd blkid -s UUID -o value "$1" 2>/dev/null) || CONV_UUID=""
   CONV_LABEL=$(host_cmd blkid -s LABEL -o value "$1" 2>/dev/null) || CONV_LABEL=""
+  CONV_PARTUUID=$(host_cmd blkid -s PARTUUID -o value "$1" 2>/dev/null) || CONV_PARTUUID=""
+  CONV_PARTLABEL=$(host_cmd blkid -s PARTLABEL -o value "$1" 2>/dev/null) || CONV_PARTLABEL=""
   CONV_UUID=${CONV_UUID//[^A-Za-z0-9-]/}
   CONV_LABEL=${CONV_LABEL//[^A-Za-z0-9_.-]/}
+  CONV_PARTUUID=${CONV_PARTUUID//[^A-Za-z0-9-]/}
+  CONV_PARTLABEL=${CONV_PARTLABEL//[^A-Za-z0-9_.-]/}
 }
 
 # --- staging free-space guard (rail R42) -------------------------------------------------------------
@@ -178,15 +190,15 @@ conv_check_stage_space() {
   for m in "$@"; do
     u=$(conv_fs_used_kb "$m")
     if [[ ! $u =~ ^[0-9]+$ ]]; then
-      CONV_NOTES+=("staging space check skipped: could not read used size of $m")
-      return 0
+      PLAN_ERR="cannot verify staging space: could not read used size of $m (refusing to risk filling $(stage_root))"
+      return 1
     fi
     used=$((used + 10#$u))
   done
   avail=$(conv_dir_avail_kb "$sr")
   if [[ ! $avail =~ ^[0-9]+$ ]]; then
-    CONV_NOTES+=("staging space check skipped: could not read free space under $sr")
-    return 0
+    PLAN_ERR="cannot verify staging space: could not read free space under $sr (refusing to risk filling $sr)"
+    return 1
   fi
   avail=$((10#$avail))
   # 10% tar header/alignment overhead plus 128 MiB reserve so we never fill /var/tmp or /
@@ -304,8 +316,9 @@ conv_tags_and_desc() {
   local vmid=$1 run=$2 t vt nm
   CONV_TAGS="vm2lxc;vm2lxc-$run"
   vt=$(qmc_get tags)
-  local IFS=';,'
-  for t in $vt; do
+  local -a raw_tags=()
+  IFS=';,' read -ra raw_tags <<<"$vt"
+  for t in "${raw_tags[@]}"; do
     t=$(conv_tag "$t") || continue
     [[ ";$CONV_TAGS;" == *";$t;"* ]] || CONV_TAGS+=";$t"
   done
@@ -352,7 +365,7 @@ conv_decide() {
   for m in "${boot_other[@]}"; do
     IFS='|' read -r key target dev mnt fs <<<"$m"
     conv_fs_ids "$dev"
-    path=$(conv_fstab_mountpoint "$GUEST_ROOT" "$CONV_UUID" "$CONV_LABEL") || path=""
+    path=$(conv_fstab_mountpoint "$GUEST_ROOT" "$CONV_UUID" "$CONV_LABEL" "$CONV_PARTUUID" "$CONV_PARTLABEL") || path=""
     case $path in
       /boot | /boot/efi) CONV_NOTES+=("partition $dev ($fs) is the guest's $path: not copied (the container uses the host's kernel)") ;;
       *)
@@ -388,7 +401,7 @@ conv_decide() {
     fi
     IFS='|' read -r _ _ dev mnt fs <<<"${mine[0]}"
     conv_fs_ids "$dev"
-    path=$(conv_fstab_mountpoint "$GUEST_ROOT" "$CONV_UUID" "$CONV_LABEL") || path=""
+    path=$(conv_fstab_mountpoint "$GUEST_ROOT" "$CONV_UUID" "$CONV_LABEL" "$CONV_PARTUUID" "$CONV_PARTLABEL") || path=""
     if [[ -z $path ]]; then
       path="/mnt/$key"
       CONV_NOTES+=("$key: the guest's fstab does not name this filesystem by UUID or LABEL, so it is mounted at $path")
@@ -591,6 +604,13 @@ cmd_convert() {
   inspect_revalidate "$vmid" "$run" || die "$EXIT_REFUSED" "VM $vmid changed since the plan was shown: nothing was done, run it again"
   # the container id must still be free now that we hold the lock
   if pve_id_in_use "$CONV_CTID"; then die "$EXIT_REFUSED" "id $CONV_CTID became used since the plan was shown: nothing was done"; fi
+  # refuse a second conversion of the same VM while an earlier conversion is still open (duplicate MAC/identity hazard)
+  local open_conv open_run open_ct
+  open_conv=$(vm_open_conversions "$vmid" | head -n 1)
+  if [[ -n $open_conv ]]; then
+    IFS='|' read -r open_run open_ct <<<"$open_conv"
+    die "$EXIT_REFUSED" "VM $vmid already has an open conversion (CT ${open_ct:-?}, run $open_run): undo it first with 'vm2lxc undo ${open_ct:-$open_run}' before converting again"
+  fi
   journal_new "$vmid" "$run" || die "$EXIT_ENV" "could not create the journal under $(state_dir)"
   CT_ID=$CONV_CTID
   journal_ct "$CONV_CTID" || die "$EXIT_ENV" "could not write the journal"
